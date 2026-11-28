@@ -1,0 +1,24 @@
+[package]
+name = "cold_rwa"
+version = "0.1.0"
+description = "냉동 화물 품온 증명 RWA"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "cold_rwa"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+anchor-debug = []
+custom-heap = []
+custom-panic = []
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
+
+[dependencies]
+anchor-lang = "0.31.1"
+anchor-spl = "0.31.1"
