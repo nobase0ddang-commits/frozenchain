@@ -109,10 +109,25 @@ function cargoJson(pubkey, a) {
   };
 }
 
+// 공개 RPC 429 방지용 짧은 캐시 (쓰기 요청이 오면 비움)
+const CACHE_MS = Number(process.env.CACHE_MS || 2500);
+const cache = new Map();
+async function cached(key, fn) {
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.t < CACHE_MS) return hit.p;
+  const p = fn();
+  cache.set(key, { t: Date.now(), p });
+  p.catch(() => cache.delete(key));
+  return p;
+}
+const clearCache = () => cache.clear();
+
 async function fetchCargo(address) {
-  const pk = new PublicKey(address);
-  const a = await program.account.cargo.fetch(pk);
-  return cargoJson(pk, a);
+  return cached(`one:${address}`, async () => {
+    const pk = new PublicKey(address);
+    const a = await program.account.cargo.fetch(pk);
+    return cargoJson(pk, a);
+  });
 }
 
 // ───────── 온도 기록 (화물마다 순서대로) ─────────
@@ -143,6 +158,7 @@ async function recordReading(cargo, tempC, sensorId = "sim") {
     const logHash = chainStep(Buffer.from(onchain.logHash), tempX10, ts, dataHash);
     const row = { raw: rawStr, tempX10, ts, dataHash: dataHash.toString("hex"), logHash: logHash.toString("hex"), sig };
     appendLog(cargo, row);
+    clearCache();
     return row;
   });
 }
@@ -191,9 +207,13 @@ setInterval(simTick, SIM_SECS * 1000);
 // ───────── API ─────────
 const app = express();
 app.use(express.json());
+app.use((req, _res, next) => {
+  if (req.method === "POST") clearCache();
+  next();
+});
 
 app.get("/api/info", async (_req, res) => {
-  const bal = await connection.getBalance(operator.publicKey).catch(() => null);
+  const bal = await cached("bal", () => connection.getBalance(operator.publicKey)).catch(() => null);
   res.json({
     rpc: RPC_URL,
     programId: program.programId.toBase58(),
@@ -205,7 +225,7 @@ app.get("/api/info", async (_req, res) => {
 
 app.get("/api/cargos", async (_req, res, next) => {
   try {
-    const all = await program.account.cargo.all();
+    const all = await cached("all", () => program.account.cargo.all());
     const list = all
       .map((x) => ({ ...cargoJson(x.publicKey, x.account), sim: sims.get(x.publicKey.toBase58())?.mode || null }))
       .sort((a, b) => b.createdTs - a.createdTs);

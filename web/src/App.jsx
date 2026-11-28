@@ -52,9 +52,8 @@ export default function App() {
       const list = (await api("/api/cargos")).filter((c) => c.status !== 3);
       setCargos(list);
       setSelected((s) => s || list[0]?.address || null);
-      setErr("");
     } catch (e) {
-      setErr(e.message);
+      console.warn("목록 갱신 실패", e.message); // 주기 갱신 실패는 다음 갱신에서 회복
     }
   }, []);
 
@@ -63,7 +62,7 @@ export default function App() {
     try {
       setDetail(await api(`/api/cargos/${selected}`));
     } catch (e) {
-      setErr(e.message);
+      console.warn("상세 갱신 실패", e.message);
     }
   }, [selected]);
 
@@ -84,6 +83,7 @@ export default function App() {
   const act = async (label, fn) => {
     setBusy(label);
     try {
+      setErr("");
       await fn();
       await loadList();
       await loadDetail();
@@ -384,7 +384,7 @@ function RegisterForm({ onClose, onSubmit, busy }) {
     appraisedValue: 10000000,
     maxTempC: -18,
     criticalTempC: -12,
-    toleranceSecs: 30,
+    toleranceSecs: 45,
   });
   const set = (k) => (e) => setF({ ...f, [k]: e.target.type === "number" ? Number(e.target.value) : e.target.value });
   return (
