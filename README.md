@@ -4,6 +4,11 @@
 
 > 품온이 증명된 냉동 화물은 더 좋은 담보가 된다.
 
+## Devnet 배포
+- 프로그램: [`GYxERZ4CuAsnPLNXuZovmf6iPaCj6cgctB3tnFpEwHcC`](https://explorer.solana.com/address/GYxERZ4CuAsnPLNXuZovmf6iPaCj6cgctB3tnFpEwHcC?cluster=devnet)
+- 시나리오 점검용 화물(등록 → 질권 → 이탈 → 담보 보충 요청 → 상환 → 출고): [`EnUJWqs…ykkH`](https://explorer.solana.com/address/EnUJWqsD1F5bPZkUw2zURXf4AF6cioTngGeCHbP1ykkH?cluster=devnet)
+- `scripts/smoke.mjs` 전체 18단계 devnet 통과 (2026-11-28)
+
 ## 문제
 - 감천항 일대에는 냉동창고가 밀집해 있다. 창고에 보관 중인 수산물은 담보로 쓰기 어렵다. 보관하는 동안 품질이 유지됐는지 증명할 수단이 없어서, 대출기관은 담보 가치를 크게 깎는다.
 - 온도 이탈(문 열림, 냉동기 고장)이 일어나도 기록이 창고 내부 시스템에만 남는다. 사후에 고치거나 지울 수 있다.
