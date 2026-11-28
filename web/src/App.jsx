@@ -48,7 +48,8 @@ export default function App() {
 
   const loadList = useCallback(async () => {
     try {
-      const list = await api("/api/cargos");
+      // 출고(소각)된 화물은 목록에서 숨김
+      const list = (await api("/api/cargos")).filter((c) => c.status !== 3);
       setCargos(list);
       setSelected((s) => s || list[0]?.address || null);
       setErr("");
@@ -383,7 +384,7 @@ function RegisterForm({ onClose, onSubmit, busy }) {
     appraisedValue: 10000000,
     maxTempC: -18,
     criticalTempC: -12,
-    toleranceSecs: 60,
+    toleranceSecs: 30,
   });
   const set = (k) => (e) => setF({ ...f, [k]: e.target.type === "number" ? Number(e.target.value) : e.target.value });
   return (
