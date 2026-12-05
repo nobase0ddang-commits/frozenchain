@@ -231,20 +231,25 @@ export default function App() {
                           )
                         }
                       >
-                        질권 설정 · 한도 전액 대출 ({won(detail.loanLimit)})
+                        A저축은행 대출 실행 · 질권 설정 ({won(detail.loanLimit)})
                       </button>
                     ) : (
                       <>
-                        <span className="frozen">🔒 토큰 동결됨 · 대출기관 {short(detail.lender)}</span>
+                        <span className="frozen">
+                          🔒 토큰 동결됨 · {detail.lenderName} {short(detail.lender)}
+                        </span>
                         <button
                           disabled={!!busy}
                           onClick={() =>
                             act("pledge2", () =>
-                              api(`/api/cargos/${selected}/pledge`, { method: "POST", body: { loanAmount: 1 } })
+                              api(`/api/cargos/${selected}/pledge`, {
+                                method: "POST",
+                                body: { loanAmount: 1000000, lender: "B" },
+                              })
                             )
                           }
                         >
-                          다른 곳에 또 담보 잡기 (이중담보 시도)
+                          B캐피탈이 같은 화물로 대출 시도 (이중담보)
                         </button>
                         <button disabled={!!busy} onClick={() => act("repay", () => api(`/api/cargos/${selected}/repay`, { method: "POST" }))}>
                           상환 확인 · 동결 해제

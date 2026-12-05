@@ -42,8 +42,10 @@ must(c.status === 0 && c.loanLimit === 7000000, `정상 · 대출한도 ${c.loan
 
 const p = await call("POST", `/api/cargos/${A}/pledge`, { loanAmount: 7000000 });
 must(p.ok, `질권 설정 7,000,000원 ${p.j.error || ""}`);
-const p2 = await call("POST", `/api/cargos/${A}/pledge`, { loanAmount: 1 });
-must(!p2.ok, `이중담보 거부됨: ${p2.j.error}`);
+const p2 = await call("POST", `/api/cargos/${A}/pledge`, { loanAmount: 1000000, lender: "B" });
+must(!p2.ok, `다른 금융사(B캐피탈) 이중담보 거부됨: ${p2.j.error}`);
+c = await get();
+must(c.lenderName === "A저축은행", `질권자는 그대로 A저축은행`);
 
 for (const t of [-16.5, -15.2, -14.8]) {
   const r = await call("POST", "/api/readings", { cargo: A, tempC: t, sensorId: "smoke" });

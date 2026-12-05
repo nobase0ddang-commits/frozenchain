@@ -38,13 +38,24 @@ const program = new Program(idl, provider);
 
 const STATUS = ["정상", "주의", "이탈", "출고"];
 
-// 데모용 대출기관 키 (server/lender.json, 없으면 생성). 서명 수수료는 운영자가 내므로 SOL 불필요
-const LENDER_PATH = path.join(__dirname, "lender.json");
-async function ensureLender() {
-  if (!fs.existsSync(LENDER_PATH)) {
-    fs.writeFileSync(LENDER_PATH, JSON.stringify([...Keypair.generate().secretKey]));
-  }
-  return Keypair.fromSecretKey(Uint8Array.from(JSON.parse(fs.readFileSync(LENDER_PATH, "utf8"))));
+// 데모용 대출기관 지갑 2개 (서로 다른 금융사). 서명 수수료는 운영자가 내므로 SOL 불필요
+//   A: server/lender.json      → "A저축은행"
+//   B: server/lender_b.json    → "B캐피탈" (이중담보 시도용)
+const LENDERS = {
+  A: { file: "lender.json", name: "A저축은행" },
+  B: { file: "lender_b.json", name: "B캐피탈" },
+};
+const lenderKeys = {};
+function ensureLender(id = "A") {
+  if (lenderKeys[id]) return lenderKeys[id];
+  const p = path.join(__dirname, LENDERS[id].file);
+  if (!fs.existsSync(p)) fs.writeFileSync(p, JSON.stringify([...Keypair.generate().secretKey]));
+  lenderKeys[id] = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(fs.readFileSync(p, "utf8"))));
+  return lenderKeys[id];
+}
+function lenderName(pk) {
+  for (const id of Object.keys(LENDERS)) if (ensureLender(id).publicKey.equals(pk)) return LENDERS[id].name;
+  return "외부 대출기관";
 }
 
 // ───────── 원본 기록 저장 ─────────
@@ -97,6 +108,7 @@ function cargoJson(pubkey, a) {
     loanLimit: Math.floor((collateral * a.ltvBps) / 10000),
     pledged,
     lender: pledged ? a.lender.toBase58() : null,
+    lenderName: pledged ? lenderName(a.lender) : null,
     loanAmount: Number(a.loanAmount.toString()),
     marginCall: a.marginCall,
     readingCount: a.readingCount,
@@ -306,12 +318,13 @@ app.post("/api/cargos/:addr/sim", async (req, res) => {
   res.json({ cargo: addr, mode: sims.get(addr)?.mode || null });
 });
 
-// 질권 설정 (데모: 서버가 소유자·대출기관 키를 모두 가짐) { loanAmount }
+// 질권 설정 (데모: 서버가 소유자·대출기관 키를 모두 가짐) { loanAmount, lender: "A"|"B" }
 app.post("/api/cargos/:addr/pledge", async (req, res, next) => {
   try {
     const cargo = new PublicKey(req.params.addr);
     const a = await program.account.cargo.fetch(cargo);
-    const lender = await ensureLender();
+    const lid = req.body?.lender === "B" ? "B" : "A";
+    const lender = ensureLender(lid);
     const sig = await program.methods
       .pledgeCargo(new BN(Number(req.body?.loanAmount || 0)))
       .accountsPartial({
@@ -333,7 +346,8 @@ app.post("/api/cargos/:addr/repay", async (req, res, next) => {
   try {
     const cargo = new PublicKey(req.params.addr);
     const a = await program.account.cargo.fetch(cargo);
-    const lender = await ensureLender();
+    const lender = Object.keys(LENDERS).map(ensureLender).find((k) => k.publicKey.equals(a.lender));
+    if (!lender) return res.status(400).json({ error: "이 서버가 모르는 대출기관입니다" });
     const sig = await program.methods
       .repayLoan()
       .accountsPartial({
