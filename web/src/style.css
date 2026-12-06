@@ -126,9 +126,19 @@ table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); }
 th { color: var(--muted); font-weight: 500; font-size: 12px; }
 
-.modal-bg { position: fixed; inset: 0; background: #000a; display: grid; place-items: center; padding: 16px; }
-.modal { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 20px; width: min(520px, 100%); display: flex; flex-direction: column; gap: 10px; }
-.modal label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); flex: 1; }
-.modal input { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; color: var(--text); padding: 8px 10px; font: inherit; }
-.row { display: flex; gap: 10px; }
+.modal-bg { position: fixed; inset: 0; background: #000a; display: grid; place-items: center; padding: 16px; overflow-y: auto; }
+.modal { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 20px; width: min(520px, 100%); max-height: calc(100vh - 32px); overflow-y: auto; display: flex; flex-direction: column; gap: 10px; box-sizing: border-box; }
+.modal label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); flex: 1 1 140px; min-width: 0; }
+.modal input { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; color: var(--text); padding: 8px 10px; font: inherit; width: 100%; min-width: 0; box-sizing: border-box; }
+.modal select { width: 100%; min-width: 0; box-sizing: border-box; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; }
+.app { overflow-x: hidden; }
+.detail, aside, .card { min-width: 0; }
+.loan-flow .flow { min-width: 0; flex: 1 1 130px; }
+@media (max-width: 600px) {
+  .app { padding: 10px; }
+  .detail { padding: 12px; }
+  table { font-size: 12px; }
+  .net { font-size: 11px; }
+}
 .row.end { justify-content: flex-end; }

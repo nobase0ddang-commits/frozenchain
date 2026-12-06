@@ -13,6 +13,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import http from "node:http";
+import https from "node:https";
 import { fileURLToPath } from "node:url";
 import anchor from "@coral-xyz/anchor";
 import { Connection, Keypair, PublicKey } from "@solana/web3.js";
@@ -41,8 +43,49 @@ process.on("unhandledRejection", (e) => console.error("[unhandled]", e?.message 
 process.on("uncaughtException", (e) => console.error("[uncaught]", e?.message || e));
 
 const operator = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(fs.readFileSync(KEYPAIR, "utf8"))));
-const connection = new Connection(RPC_URL, "confirmed");
+// 연결을 재사용(keep-alive)해서 공개 RPC 의 "연결 수 제한(429)"에 덜 걸리게
+const connection = new Connection(RPC_URL, {
+  commitment: "confirmed",
+  httpAgent: RPC_URL.startsWith("https")
+    ? new https.Agent({ keepAlive: true, maxSockets: 6 })
+    : new http.Agent({ keepAlive: true, maxSockets: 6 }),
+});
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// 429(요청 과다)면 잠깐 쉬었다가 다시 시도
+async function withRetry(fn, tries = 4) {
+  for (let i = 0; ; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      const msg = String(e?.message || e);
+      if (i < tries - 1 && /429|Too Many|rate limit|blockhash/i.test(msg)) {
+        await sleep(1500 * (i + 1));
+        continue;
+      }
+      throw e;
+    }
+  }
+}
 const provider = new AnchorProvider(connection, new Wallet(operator), { commitment: "confirmed" });
+// 거래 확인을 웹소켓 구독 대신 1초 간격 조회로 (공개 RPC 에서 웹소켓 재접속이 연결 제한(429)을 키우므로)
+provider.sendAndConfirm = async (tx, signers = [], _opts) => {
+  const { blockhash } = await withRetry(() => connection.getLatestBlockhash("confirmed"));
+  tx.recentBlockhash = blockhash;
+  tx.feePayer = operator.publicKey;
+  tx.sign(operator, ...signers);
+  const sig = await connection.sendRawTransaction(tx.serialize(), { maxRetries: 3 });
+  for (let i = 0; i < 45; i++) {
+    await sleep(1000);
+    const st = (await withRetry(() => connection.getSignatureStatuses([sig]))).value[0];
+    if (st?.err) {
+      const e = new Error(`거래 실패: ${JSON.stringify(st.err)}`);
+      e.logs = (await connection.getTransaction(sig, { maxSupportedTransactionVersion: 0 }).catch(() => null))?.meta?.logMessages;
+      throw e;
+    }
+    if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) return sig;
+  }
+  throw new Error("거래 확인 시간 초과");
+};
 const idl = JSON.parse(fs.readFileSync(IDL_PATH, "utf8"));
 const program = new Program(idl, provider);
 
@@ -247,10 +290,10 @@ async function recordReading(cargo, tempC, sensorId = "sim") {
     const rawStr = JSON.stringify(raw);
     const dataHash = crypto.createHash("sha256").update(rawStr).digest();
 
-    const sig = await program.methods
+    const sig = await withRetry(() => program.methods
       .recordTemperature(tempX10, new BN(ts), [...dataHash])
       .accountsPartial({ oracle: operator.publicKey, cargo: new PublicKey(cargo) })
-      .rpc();
+      .rpc());
 
     const logHash = chainStep(Buffer.from(onchain.logHash), tempX10, ts, dataHash);
     // 체인과 같은 계산으로 이 기록 뒤의 소진 수명(%)을 함께 저장 (그래프용)
@@ -376,7 +419,7 @@ app.post("/api/cargos", async (req, res, next) => {
     );
     const [mint] = PublicKey.findProgramAddressSync([Buffer.from("mint"), cargo.toBuffer()], program.programId);
     const ownerTokenAccount = getAssociatedTokenAddressSync(mint, owner);
-    const sig = await program.methods
+    const sig = await withRetry(() => program.methods
       .registerCargo(
         cargoId,
         String(b.product || "냉동 고등어"),
@@ -394,7 +437,7 @@ app.post("/api/cargos", async (req, res, next) => {
         usdcMint
       )
       .accountsPartial({ owner, cargo, mint, ownerTokenAccount })
-      .rpc();
+      .rpc());
     addEvent(cargo.toBase58(), "register", `입고 등록 · 화물 토큰 ${Number(b.weightKg || 1000).toLocaleString()}개 발행 (1kg = 1개)`, sig);
     res.json({ address: cargo.toBase58(), mint: mint.toBase58(), sig });
   } catch (e) {
@@ -456,7 +499,7 @@ app.post("/api/cargos/:addr/pledge", async (req, res, next) => {
     const lid = req.body?.lender === "B" ? "B" : "A";
     const lender = ensureLender(lid);
     const micro = req.body?.loanAmountMicro != null ? Number(req.body.loanAmountMicro) : toMicro(req.body?.loanAmount || 0);
-    const sig = await program.methods
+    const sig = await withRetry(() => program.methods
       .pledgeCargo(new BN(micro))
       .accountsPartial({
         owner: operator.publicKey,
@@ -469,7 +512,7 @@ app.post("/api/cargos/:addr/pledge", async (req, res, next) => {
         ownerSettle: getAssociatedTokenAddressSync(a.loanMint, operator.publicKey),
       })
       .signers([lender])
-      .rpc();
+      .rpc());
     res.json({ sig });
   } catch (e) {
     next(e);
@@ -482,7 +525,7 @@ app.post("/api/cargos/:addr/repay", async (req, res, next) => {
     const cargo = new PublicKey(req.params.addr);
     const a = await program.account.cargo.fetch(cargo);
     const micro = req.body?.amountMicro != null ? Number(req.body.amountMicro) : toMicro(req.body?.amount || 0);
-    const sig = await program.methods
+    const sig = await withRetry(() => program.methods
       .repayLoan(new BN(micro))
       .accountsPartial({
         owner: operator.publicKey,
@@ -493,7 +536,7 @@ app.post("/api/cargos/:addr/repay", async (req, res, next) => {
         ownerSettle: getAssociatedTokenAddressSync(a.loanMint, operator.publicKey),
         lenderSettle: getAssociatedTokenAddressSync(a.loanMint, a.lender),
       })
-      .rpc();
+      .rpc());
     res.json({ sig });
   } catch (e) {
     next(e);
@@ -549,7 +592,7 @@ app.post("/api/cargos/:addr/release", async (req, res, next) => {
     const cargo = new PublicKey(req.params.addr);
     const a = await program.account.cargo.fetch(cargo);
     sims.delete(req.params.addr);
-    const sig = await program.methods
+    const sig = await withRetry(() => program.methods
       .releaseCargo()
       .accountsPartial({
         owner: operator.publicKey,
@@ -557,7 +600,7 @@ app.post("/api/cargos/:addr/release", async (req, res, next) => {
         mint: a.mint,
         ownerTokenAccount: getAssociatedTokenAddressSync(a.mint, operator.publicKey),
       })
-      .rpc();
+      .rpc());
     res.json({ sig });
   } catch (e) {
     next(e);
@@ -572,7 +615,11 @@ if (fs.existsSync(WEB_DIST)) {
 }
 
 app.use((err, _req, res, _next) => {
-  const msg = err?.error?.errorMessage || err?.message || String(err);
+  let msg = err?.error?.errorMessage || err?.message || String(err);
+  // 프로그램 오류는 로그의 "Error Message: …" 를 꺼내 사람이 읽을 문장으로
+  const logs = [].concat(err?.logs || err?.transactionLogs || [], [String(err?.message || "")]).join("\n");
+  const m = logs.match(/Error Message: ([^\n"']+?)\.?(?:["'\n]|$)/);
+  if (m) msg = m[1];
   console.error("[api]", msg);
   res.status(500).json({ error: msg });
 });
