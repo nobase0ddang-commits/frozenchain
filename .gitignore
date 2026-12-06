@@ -4,6 +4,7 @@ dist/
 server/data/
 server/lender.json
 server/lender_b.json
+server/usdc_mint.json
 .anchor/
 test-ledger/
 *.log
