@@ -10,7 +10,13 @@
 //! 5. release_cargo    : 출고 시 소유자가 토큰 전량을 소각하고 화물을 '출고' 상태로 닫는다.
 //!
 //! 담보가치 = 감정가 × 품질계수(quality_bps) / 대출한도 = 담보가치 × LTV
-//! 품질계수: 정상 100% → 주의(누적 이탈 시간에 비례해 최대 30% 차감) → 이탈 50%(B급 처분가 가정)
+//! 품질계수 = 남은 품질 수명 비율 (시간-온도 허용도, TTT 원리)
+//!   - 화물마다 온도별 품질 수명을 3개 점(온도, 일)으로 받는다. 예: 지방어(Torry, FAO)
+//!     -28.9℃ 180일 / -20.6℃ 90일 / -9.4℃ 30일
+//!   - 기록 사이 구간마다 "그 온도에서 보낸 시간 / 그 온도의 수명" 만큼 소진한다 (누적·가산)
+//!   - 점 사이 온도는 ln(수명) 을 직선 보간, 가장 따뜻한 점보다 따뜻하면 마지막 구간 기울기로 연장
+//!   - time_scale: 시연용 배속 (1 = 실제 시간). 1초를 몇 초로 볼지
+//! LTV: 정상 70%, 주의(기준 온도 초과 이력) 50%, 이탈(한계 온도 도달·허용 시간 초과) 0%
 //! 대출 잔액이 대출한도를 넘으면 margin_call(담보 보충 요청)이 켜진다.
 //!
 //! 온도는 0.1℃ 단위 정수(temp_x10). 예: -18.0℃ → -180
@@ -35,26 +41,36 @@ pub const LTV_BREACH_BPS: u16 = 0;
 /// 센서 시각이 체인 시각보다 이만큼 이상 앞서면 거부 (초)
 pub const MAX_FUTURE_SKEW_SECS: i64 = 120;
 
-/// 품질계수(bps)
-pub const QUALITY_FULL_BPS: u16 = 10000;
-pub const QUALITY_WARNING_MAX_CUT_BPS: u16 = 3000;
-pub const QUALITY_BREACH_BPS: u16 = 5000;
+/// 수명 단위: 10억 = 수명 전부
+pub const LIFE_FULL_PPB: u64 = 1_000_000_000;
+/// 온도별 수명 점 개수 (차가운 쪽부터)
+pub const PSL_POINTS: usize = 3;
+
+/// 온도 t(0.1℃)에서의 품질 수명(초).
+/// 점(temps, days) 사이는 ln(수명) 직선 보간, 가장 따뜻한 점보다 따뜻하면 마지막 구간 기울기로 연장,
+/// 가장 차가운 점보다 차가우면 그 점 값으로 고정.
+pub fn psl_secs(temps_x10: &[i16; PSL_POINTS], days: &[u16; PSL_POINTS], t_x10: i16) -> f64 {
+    let t = t_x10 as f64;
+    let x = |i: usize| temps_x10[i] as f64;
+    let y = |i: usize| (days[i].max(1) as f64).ln();
+    let v = if t <= x(0) {
+        y(0)
+    } else {
+        let mut i = 0;
+        while i + 2 < PSL_POINTS && t > x(i + 1) {
+            i += 1;
+        }
+        y(i) + (y(i + 1) - y(i)) * (t - x(i)) / (x(i + 1) - x(i))
+    };
+    (v.exp() * 86_400.0).max(60.0)
+}
 
 /// 상태·품질·LTV·담보 보충 요청을 한 번에 다시 계산
 fn recompute(c: &mut Cargo) {
-    c.quality_bps = match c.status {
-        STATUS_NORMAL => QUALITY_FULL_BPS,
-        STATUS_WARNING => {
-            let cut = if c.tolerance_secs == 0 {
-                QUALITY_WARNING_MAX_CUT_BPS as u64
-            } else {
-                (c.excursion_secs as u64 * QUALITY_WARNING_MAX_CUT_BPS as u64 / c.tolerance_secs as u64)
-                    .min(QUALITY_WARNING_MAX_CUT_BPS as u64)
-            };
-            QUALITY_FULL_BPS - cut as u16
-        }
-        STATUS_BREACH => QUALITY_BREACH_BPS,
-        _ => 0,
+    c.quality_bps = if c.status == STATUS_RELEASED {
+        0
+    } else {
+        (LIFE_FULL_PPB.saturating_sub(c.life_used_ppb) / 100_000) as u16
     };
     c.ltv_bps = match c.status {
         STATUS_NORMAL => LTV_NORMAL_BPS,
@@ -80,8 +96,18 @@ pub mod cold_rwa {
         tolerance_secs: u32,
         appraised_value: u64,
         oracle: Pubkey,
+        psl_temps_x10: [i16; PSL_POINTS],
+        psl_days: [u16; PSL_POINTS],
+        time_scale: u32,
     ) -> Result<()> {
         require!(product.len() <= Cargo::MAX_TEXT, ColdError::TextTooLong);
+        require!(psl_days.iter().all(|d| *d > 0), ColdError::InvalidPsl);
+        // 온도는 차가운 쪽부터 오름차순, 차가울수록 수명이 길어야 한다
+        for i in 0..PSL_POINTS - 1 {
+            require!(psl_temps_x10[i] < psl_temps_x10[i + 1], ColdError::InvalidPsl);
+            require!(psl_days[i] >= psl_days[i + 1], ColdError::InvalidPsl);
+        }
+        require!(time_scale >= 1, ColdError::InvalidPsl);
         require!(warehouse.len() <= Cargo::MAX_TEXT, ColdError::TextTooLong);
         require!(weight_kg > 0, ColdError::InvalidWeight);
         require!(critical_temp_x10 > max_temp_x10, ColdError::InvalidThreshold);
@@ -103,6 +129,10 @@ pub mod cold_rwa {
         c.status = STATUS_NORMAL;
         c.lender = Pubkey::default();
         c.loan_amount = 0;
+        c.psl_temps_x10 = psl_temps_x10;
+        c.psl_days = psl_days;
+        c.time_scale = time_scale;
+        c.life_used_ppb = 0;
         recompute(c);
         c.reading_count = 0;
         c.last_temp_x10 = 0;
@@ -153,10 +183,17 @@ pub mod cold_rwa {
         require!(ts > c.last_ts, ColdError::StaleReading);
         require!(ts <= now + MAX_FUTURE_SKEW_SECS, ColdError::FutureReading);
 
-        // 직전 기록 이후 기준 초과 시간 누적 (첫 기록은 누적 없음)
-        if c.reading_count > 0 && temp_x10 > c.max_temp_x10 {
+        if c.reading_count > 0 {
             let dt = (ts - c.last_ts).clamp(0, u32::MAX as i64) as u32;
-            c.excursion_secs = c.excursion_secs.saturating_add(dt);
+            // 직전 기록 이후 기준 초과 시간 누적 (실제 시간)
+            if temp_x10 > c.max_temp_x10 {
+                c.excursion_secs = c.excursion_secs.saturating_add(dt);
+            }
+            // 품질 수명 소진: 구간 평균 온도에서 보낸 (배속 반영) 시간 / 그 온도의 PSL
+            let t_avg = ((c.last_temp_x10 as i32 + temp_x10 as i32) / 2) as i16;
+            let eff_secs = dt as f64 * c.time_scale as f64;
+            let inc = (eff_secs / psl_secs(&c.psl_temps_x10, &c.psl_days, t_avg) * LIFE_FULL_PPB as f64) as u64;
+            c.life_used_ppb = c.life_used_ppb.saturating_add(inc).min(LIFE_FULL_PPB);
         }
 
         // 해시 체인: H = sha256(이전H || temp(i16 LE) || ts(i64 LE) || 원본데이터 해시)
@@ -442,6 +479,13 @@ pub struct Cargo {
     pub log_hash: [u8; 32],
     pub created_ts: i64,
     pub bump: u8,
+    /// 품질 수명 점: 온도(0.1℃, 차가운 쪽부터)와 그 온도의 수명(일)
+    pub psl_temps_x10: [i16; PSL_POINTS],
+    pub psl_days: [u16; PSL_POINTS],
+    /// 시연 배속 (1 = 실제)
+    pub time_scale: u32,
+    /// 소진된 품질 수명 (10억 = 전부)
+    pub life_used_ppb: u64,
 }
 
 impl Cargo {
@@ -507,6 +551,42 @@ pub struct StatusChanged {
     pub ts: i64,
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // 지방어(청어, Torry/FAO "좋음" 기준): -28.9℃ 6개월, -20.6℃ 3개월, -9.4℃ 1개월
+    const T: [i16; 3] = [-289, -206, -94];
+    const D: [u16; 3] = [180, 90, 30];
+    fn days(t: i16) -> f64 {
+        psl_secs(&T, &D, t) / 86_400.0
+    }
+
+    #[test]
+    fn hits_points() {
+        for i in 0..3 {
+            assert!((days(T[i]) - D[i] as f64).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn warmer_is_shorter_and_extrapolates() {
+        assert!(days(-200) > days(-150) && days(-150) > days(-120) && days(-120) > days(-50));
+        assert!(days(-50) < 30.0); // -5℃ 는 -9.4℃ 보다 짧다
+        assert_eq!(days(-400), days(-289)); // 아주 차가우면 고정
+        // -18℃ 는 -20.6℃(90일)와 -9.4℃(30일) 사이 → 약 70일
+        let d18 = days(-180);
+        assert!(d18 > 65.0 && d18 < 75.0, "{d18}");
+    }
+
+    #[test]
+    fn ttt_is_additive() {
+        let used = (psl_secs(&T, &D, -180) / 2.0) / psl_secs(&T, &D, -180)
+            + (psl_secs(&T, &D, -120) / 2.0) / psl_secs(&T, &D, -120);
+        assert!((used - 1.0).abs() < 1e-9);
+    }
+}
+
 #[error_code]
 pub enum ColdError {
     #[msg("이름이 너무 깁니다 (최대 32바이트)")]
@@ -533,4 +613,6 @@ pub enum ColdError {
     StillPledged,
     #[msg("해당 대출기관만 상환을 확인할 수 있습니다")]
     NotLender,
+    #[msg("저장 수명 값이 잘못됐습니다 (모두 0보다 크고, 차가울수록 길어야 함)")]
+    InvalidPsl,
 }

@@ -82,12 +82,46 @@ function chainStep(prev, tempX10, ts, dataHash) {
   return crypto.createHash("sha256").update(Buffer.concat([prev, t, s, dataHash])).digest();
 }
 
+// ───────── 품질 수명 (체인과 같은 계산) ─────────
+// 품목별 온도-수명 점: Torry Research Station 자료(FAO 수록), 내장 제거, 품질 "좋음" 유지 기간
+//   https://www.fao.org/4/x5907e/x5907e01.htm
+const FISH_PRESETS = {
+  fatty: { name: "지방어 (고등어·청어)", temps: [-289, -206, -94], days: [180, 90, 30] },
+  lean: { name: "흰살생선 (대구·명태)", temps: [-289, -206, -94], days: [240, 120, 30] },
+};
+// 시연 배속 기본: 1초 = 6시간
+const DEMO_TIME_SCALE = 21600;
+// 화물 계정 크기 (programs/cold_rwa Cargo 구조: 8 + INIT_SPACE)
+const CARGO_SIZE = Number(process.env.CARGO_SIZE || 339);
+
+function pslDays(temps, days, tX10) {
+  const x = temps.map(Number);
+  const y = days.map((d) => Math.log(Math.max(1, d)));
+  if (tX10 <= x[0]) return Math.exp(y[0]);
+  let i = 0;
+  while (i + 2 < x.length && tX10 > x[i + 1]) i++;
+  return Math.exp(y[i] + ((y[i + 1] - y[i]) * (tX10 - x[i])) / (x[i + 1] - x[i]));
+}
+
 // ───────── 체인 계정 → JSON ─────────
 function cargoJson(pubkey, a) {
   const value = Number(a.appraisedValue.toString());
   const collateral = Math.floor((value * a.qualityBps) / 10000);
   const pledged = !a.lender.equals(PublicKey.default);
+  const temps = a.pslTempsX10;
+  const days = a.pslDays;
+  const used = Number(a.lifeUsedPpb.toString()) / 1e9;
+  const d18 = pslDays(temps, days, -180);
+  const nowT = a.readingCount > 0 ? a.lastTempX10 : -180;
   return {
+    pslPoints: temps.map((t, i) => ({ tempC: t / 10, days: days[i] })),
+    timeScale: a.timeScale,
+    lifeUsedPct: Math.round(used * 1000) / 10,
+    remainingDays18: Math.round((1 - used) * d18 * 10) / 10,
+    pslDays18: Math.round(d18 * 10) / 10,
+    pslDaysNow: Math.round(pslDays(temps, days, nowT) * 10) / 10,
+    // 지금 온도에서 수명이 -18℃ 대비 몇 배 빨리 줄어드나
+    speedVs18: Math.round((d18 / pslDays(temps, days, nowT)) * 10) / 10,
     address: pubkey.toBase58(),
     owner: a.owner.toBase58(),
     oracle: a.oracle.toBase58(),
@@ -232,12 +266,29 @@ app.get("/api/info", async (_req, res) => {
     operator: operator.publicKey.toBase58(),
     balanceSol: bal == null ? null : bal / 1e9,
     simSecs: SIM_SECS,
+    fishPresets: FISH_PRESETS,
+    demoTimeScale: DEMO_TIME_SCALE,
   });
 });
 
 app.get("/api/cargos", async (_req, res, next) => {
   try {
-    const all = await cached("all", () => program.account.cargo.all());
+    // 예전 구조(품질 수명 이전)로 만든 화물 계정은 읽히지 않으므로 건너뜀
+    const all = await cached("all", async () => {
+      const raw = await connection.getProgramAccounts(program.programId, {
+        // 현재 구조의 계정 크기(8 + INIT_SPACE = 339)만. 예전 구조(315)는 잘못 읽히므로 제외
+        filters: [{ memcmp: program.coder.accounts.memcmp("cargo") }, { dataSize: CARGO_SIZE }],
+      });
+      const out = [];
+      for (const r of raw) {
+        try {
+          out.push({ publicKey: r.pubkey, account: program.coder.accounts.decode("cargo", r.account.data) });
+        } catch {
+          /* 예전 구조 */
+        }
+      }
+      return out;
+    });
     const list = all
       .map((x) => ({ ...cargoJson(x.publicKey, x.account), sim: sims.get(x.publicKey.toBase58())?.mode || null }))
       .sort((a, b) => b.createdTs - a.createdTs);
@@ -268,7 +319,10 @@ app.post("/api/cargos", async (req, res, next) => {
         Math.round(Number(b.criticalTempC ?? -12) * 10),
         Number(b.toleranceSecs ?? 60),
         new BN(Number(b.appraisedValue || 10000000)),
-        operator.publicKey
+        operator.publicKey,
+        (FISH_PRESETS[b.fishType] || FISH_PRESETS.fatty).temps,
+        (FISH_PRESETS[b.fishType] || FISH_PRESETS.fatty).days,
+        Number(b.timeScale || DEMO_TIME_SCALE)
       )
       .accountsPartial({ owner, cargo, mint, ownerTokenAccount })
       .rpc();

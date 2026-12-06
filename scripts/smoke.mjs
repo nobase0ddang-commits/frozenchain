@@ -27,6 +27,8 @@ const reg = await call("POST", "/api/cargos", {
   maxTempC: -18,
   criticalTempC: -12,
   toleranceSecs: 20,
+  fishType: "fatty",
+  timeScale: 21600, // 1초 = 6시간
 });
 must(reg.ok, `화물 등록 ${reg.j.address || reg.j.error}`);
 const A = reg.j.address;
@@ -38,10 +40,15 @@ for (const t of [-20.1, -19.8, -20.3]) {
   await sleep(1100);
 }
 let c = await get();
-must(c.status === 0 && c.loanLimit === 7000000, `정상 · 대출한도 ${c.loanLimit}`);
+const usedNormal = c.lifeUsedPct;
+const tsNormal = c.lastTs;
+must(c.status === 0 && c.ltvBps === 7000 && c.loanLimit > 6500000,
+  `정상 · 남은 수명 ${c.remainingDays18}일(${c.lifeUsedPct}% 소진) · 대출한도 ${c.loanLimit}`);
+must(c.pslDays18 > 65 && c.pslDays18 < 75, `지방어 -18℃ 품질 수명 ${c.pslDays18}일 (Torry 보간)`);
 
-const p = await call("POST", `/api/cargos/${A}/pledge`, { loanAmount: 7000000 });
-must(p.ok, `질권 설정 7,000,000원 ${p.j.error || ""}`);
+const loan = c.loanLimit;
+const p = await call("POST", `/api/cargos/${A}/pledge`, { loanAmount: loan });
+must(p.ok, `질권 설정 ${loan.toLocaleString()}원 ${p.j.error || ""}`);
 const p2 = await call("POST", `/api/cargos/${A}/pledge`, { loanAmount: 1000000, lender: "B" });
 must(!p2.ok, `다른 금융사(B캐피탈) 이중담보 거부됨: ${p2.j.error}`);
 c = await get();
@@ -53,7 +60,13 @@ for (const t of [-16.5, -15.2, -14.8]) {
   await sleep(1100);
 }
 c = await get();
-must(c.status === 1, `상태 주의 · 품질 ${c.qualityBps / 100}% · 대출한도 ${c.loanLimit}`);
+must(c.status === 1, `상태 주의 · 남은 수명 ${c.qualityBps / 100}% · 대출한도 ${c.loanLimit}`);
+must(c.speedVs18 > 1.3, `-14.8℃에서 수명 소진 속도 ${c.speedVs18}배 (-18℃ 대비)`);
+// 따뜻한 구간의 초당 소진량이 정상 구간보다 커야 한다
+const tsStart = c.createdTs;
+const rateNormal = usedNormal / Math.max(1, tsNormal - tsStart);
+const rateWarm = (c.lifeUsedPct - usedNormal) / Math.max(1, c.lastTs - tsNormal);
+must(rateWarm > rateNormal, `따뜻할 때 수명이 더 빨리 줄어듦 (초당 ${rateWarm.toFixed(3)}% > ${rateNormal.toFixed(3)}%)`);
 must(c.marginCall, `담보 보충 요청 켜짐 (잔액 ${c.loanAmount} > 한도 ${c.loanLimit})`);
 
 const r = await call("POST", "/api/readings", { cargo: A, tempC: -11.5, sensorId: "smoke" });

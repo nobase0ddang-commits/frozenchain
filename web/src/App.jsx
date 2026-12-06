@@ -190,20 +190,40 @@ export default function App() {
               </div>
 
               <div className="stats">
-                <Stat label="현재 품온" value={detail.lastTempC == null ? "—" : `${detail.lastTempC.toFixed(1)}℃`} />
-                <Stat label="최고 품온" value={detail.peakTempC == null ? "—" : `${detail.peakTempC.toFixed(1)}℃`} />
+                <Stat
+                  label="현재 품온"
+                  value={detail.lastTempC == null ? "—" : `${detail.lastTempC.toFixed(1)}℃`}
+                  sub={detail.peakTempC == null ? null : `최고 ${detail.peakTempC.toFixed(1)}℃`}
+                />
+                <Stat
+                  label="남은 품질 수명"
+                  value={`${detail.remainingDays18}일`}
+                  sub={`-18℃ 보관 기준 · ${detail.lifeUsedPct}% 소진`}
+                  tone={detail.lifeUsedPct >= 30 ? "warn" : ""}
+                />
+                <Stat
+                  label="수명 소진 속도"
+                  value={detail.lastTempC == null ? "—" : `${detail.speedVs18}배`}
+                  sub="-18℃ 대비 (지금 온도)"
+                  tone={detail.speedVs18 > 1.05 ? "warn" : ""}
+                />
                 <Stat
                   label="기준 초과 누적"
                   value={`${detail.excursionSecs}초`}
-                  sub={`허용 ${detail.toleranceSecs}초`}
+                  sub={`허용 ${detail.toleranceSecs}초 · 체인 기록 ${detail.readingCount}건`}
                 />
-                <Stat label="체인 기록" value={`${detail.readingCount}건`} />
               </div>
+              {detail.timeScale > 1 && (
+                <p className="scale-note">
+                  시연 배속: 실제 1초 = {fmtScale(detail.timeScale)} · 품질 수명 근거: Torry Research Station(FAO) 냉동 생선 품질 유지 기간{" "}
+                  {detail.pslPoints.map((p) => `${p.tempC}℃ ${p.days}일`).join(" / ")}
+                </p>
+              )}
 
               <div className="loan">
                 <div className="loan-flow">
                   <Flow label="감정가" value={won(detail.appraisedValue)} />
-                  <span className="op">× 품질 {detail.qualityBps / 100}%</span>
+                  <span className="op">× 남은 수명 {detail.qualityBps / 100}%</span>
                   <Flow label="담보가치" value={won(detail.collateralValue)} tone={STATUS_CLASS[detail.status]} />
                   <span className="op">× LTV {detail.ltvBps / 100}%</span>
                   <Flow label="대출한도" value={won(detail.loanLimit)} tone={STATUS_CLASS[detail.status]} />
@@ -381,6 +401,13 @@ function Stat({ label, value, sub, tone }) {
   );
 }
 
+function fmtScale(s) {
+  if (s % 86400 === 0) return `${s / 86400}일`;
+  if (s % 3600 === 0) return `${s / 3600}시간`;
+  if (s % 60 === 0) return `${s / 60}분`;
+  return `${s}초`;
+}
+
 function RegisterForm({ onClose, onSubmit, busy }) {
   const [f, setF] = useState({
     product: "냉동 고등어",
@@ -390,6 +417,8 @@ function RegisterForm({ onClose, onSubmit, busy }) {
     maxTempC: -18,
     criticalTempC: -12,
     toleranceSecs: 45,
+    fishType: "fatty",
+    timeScale: 21600,
   });
   const set = (k) => (e) => setF({ ...f, [k]: e.target.type === "number" ? Number(e.target.value) : e.target.value });
   return (
@@ -429,8 +458,27 @@ function RegisterForm({ onClose, onSubmit, busy }) {
             허용 초과(초) <input type="number" value={f.toleranceSecs} onChange={set("toleranceSecs")} min={0} />
           </label>
         </div>
+        <div className="row">
+          <label>
+            품목군 (품질 수명 기준)
+            <select value={f.fishType} onChange={(e) => setF({ ...f, fishType: e.target.value })}>
+              <option value="fatty">지방어 (고등어·청어)</option>
+              <option value="lean">흰살생선 (대구·명태)</option>
+            </select>
+          </label>
+          <label>
+            시간 배속
+            <select value={f.timeScale} onChange={(e) => setF({ ...f, timeScale: Number(e.target.value) })}>
+              <option value={21600}>시연: 1초 = 6시간</option>
+              <option value={3600}>시연: 1초 = 1시간</option>
+              <option value={1}>실제 시간</option>
+            </select>
+          </label>
+        </div>
         <p className="muted small">
-          기준 온도를 넘으면 <b>주의</b>(담보인정 70→50%), 한계 온도에 닿거나 초과 시간이 허용치를 넘으면 <b>이탈</b>(0%)로 자동 전환됩니다.
+          온도별 품질 수명(Torry/FAO)을 기준으로, 그 온도에서 보낸 시간만큼 남은 수명이 줄고 담보가치가 함께 줄어듭니다.
+          기준 온도(-18℃, 식품공전)를 넘으면 <b>주의</b>(담보인정 70→50%), 한계 온도(-12℃, Codex 냉동식품 실무규범)에 닿거나
+          초과 시간이 허용치를 넘으면 <b>이탈</b>(0%)로 자동 전환됩니다.
         </p>
         <div className="row end">
           <button type="button" onClick={onClose}>

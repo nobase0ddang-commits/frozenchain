@@ -1,0 +1,10 @@
+import fs from "node:fs";
+import anchor from "@coral-xyz/anchor";
+import { Connection, PublicKey } from "@solana/web3.js";
+const idl = JSON.parse(fs.readFileSync(new URL("../target/idl/cold_rwa.json", import.meta.url)));
+const conn = new Connection("https://api.devnet.solana.com");
+const provider = new anchor.AnchorProvider(conn, { publicKey: PublicKey.default }, {});
+const program = new anchor.Program(idl, provider);
+console.log("idl size", program.account.cargo.size);
+const info = await conn.getAccountInfo(new PublicKey(process.argv[2]));
+console.log("chain size", info.data.length);
