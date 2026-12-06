@@ -348,17 +348,20 @@ async function verify(cargo) {
   const rows = readLog(cargo);
   let h = new PublicKey(cargo).toBuffer();
   let tampered = -1;
-  rows.forEach((r, i) => {
+  // 방금 저장됐지만 아직 체인 확정 전인 기록(대기 중)은 비교에서 빼고, 체인 건수까지의 해시로 대조
+  const n = Math.min(rows.length, c.readingCount);
+  rows.slice(0, n).forEach((r, i) => {
     const dh = crypto.createHash("sha256").update(r.raw).digest();
     if (dh.toString("hex") !== r.dataHash && tampered < 0) tampered = i;
     const raw = JSON.parse(r.raw);
     h = chainStep(h, Math.round(raw.tempC * 10), raw.ts, dh);
   });
-  const ok = rows.length === c.readingCount && h.toString("hex") === c.logHash;
+  const ok = n === c.readingCount && tampered < 0 && h.toString("hex") === c.logHash;
   return {
     ok,
     localCount: rows.length,
     chainCount: c.readingCount,
+    pending: rows.length - n,
     localHash: h.toString("hex"),
     chainHash: c.logHash,
     firstBadRow: tampered,

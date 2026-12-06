@@ -10,6 +10,7 @@
 | 📜 프로그램 (devnet) | [`GYxERZ4CuAsnPLNXuZovmf6iPaCj6cgctB3tnFpEwHcC`](https://explorer.solana.com/address/GYxERZ4CuAsnPLNXuZovmf6iPaCj6cgctB3tnFpEwHcC?cluster=devnet) |
 | 💵 정산 토큰 (devnet 테스트 USDC) | [`AWjtQzbi7mgqrgVsfETUXHyjYKJfo5vSso9piampQXxP`](https://explorer.solana.com/address/AWjtQzbi7mgqrgVsfETUXHyjYKJfo5vSso9piampQXxP?cluster=devnet) |
 | ✅ 검증 | `scripts/smoke.mjs` 전체 시나리오 **27단계** devnet 통과 |
+| 📑 피치덱 | [`docs/FrozenChain_pitch_deck.pdf`](docs/FrozenChain_pitch_deck.pdf) |
 
 ---
 
