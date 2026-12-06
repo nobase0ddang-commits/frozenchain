@@ -6,6 +6,7 @@ import {
   YAxis,
   Tooltip,
   ReferenceLine,
+  ReferenceArea,
   ResponsiveContainer,
   CartesianGrid,
 } from "recharts";
@@ -16,6 +17,15 @@ const STATUS_CLASS = ["ok", "warn", "bad", "done"];
 // 금액은 테스트 USDC. 원화는 고정 환율 환산(참고용)
 const usd = (n) =>
   n == null ? "-" : "$" + Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// 화면 주 표기는 원화(고정 환율 환산), USDC 는 보조
+const won = (n, rate = 1400) => {
+  if (n == null) return "-";
+  const v = n * rate;
+  if (Math.abs(v) < 1) return "0원";
+  if (Math.abs(v) < 10000) return `${Math.round(v).toLocaleString("ko-KR")}원`;
+  return `${Math.round(v / 10000).toLocaleString("ko-KR")}만원`;
+};
+const usdc = (n) => (n == null ? "" : `${Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDC`);
 const krw = (n, rate) => (n == null || !rate ? "" : `≈ ${Math.round((n * rate) / 10000).toLocaleString("ko-KR")}만원`);
 const short = (s) => (s ? s.slice(0, 4) + "…" + s.slice(-4) : "");
 const hhmmss = (ts) => new Date(ts * 1000).toLocaleTimeString("ko-KR", { hour12: false });
@@ -142,8 +152,9 @@ function Dashboard({ initialTab }) {
   };
 
   return (
-    <div className="app">
-      <header>
+    <>
+    <header className="topbar">
+      <div className="topbar-in">
         <div className="brand">
           <span className="logo">❄</span>
           <div>
@@ -151,32 +162,33 @@ function Dashboard({ initialTab }) {
             <p>냉동 수산물 품질 연동 담보관리 · 부산 감천항</p>
           </div>
         </div>
+        <nav className="tabs">
+          <button className={tab === "cargo" ? "on" : ""} onClick={() => setTab("cargo")}>
+            화물 보기 <small>화주·창고</small>
+          </button>
+          <button className={tab === "lender" ? "on" : ""} onClick={() => setTab("lender")}>
+            대출기관 보기 <small>A저축은행</small>
+          </button>
+        </nav>
         <div className="net">
           {info && (
             <>
-              <span className="pill">● 실시간 · Solana {info.rpc.includes("devnet") ? "Devnet" : "Localnet"}</span>
+              <span className="live"><i className="pulse" /> 센서 수신 중 · Solana {info.rpc.includes("devnet") ? "Devnet" : "Localnet"}</span>
               <a href={explorer(info, "address", info.programId)} target="_blank" rel="noreferrer" className="mono">
                 프로그램 {short(info.programId)}
               </a>
             </>
           )}
         </div>
-      </header>
+      </div>
+    </header>
+    <div className="app">
 
       {err && (
         <div className="error" onClick={() => setErr("")}>
           {err} <span className="muted">(닫기)</span>
         </div>
       )}
-
-      <div className="tabs">
-        <button className={tab === "cargo" ? "on" : ""} onClick={() => setTab("cargo")}>
-          화물 보기 (화주·창고)
-        </button>
-        <button className={tab === "lender" ? "on" : ""} onClick={() => setTab("lender")}>
-          대출기관 보기 (A저축은행)
-        </button>
-      </div>
 
       {tab === "lender" && (
         <Portfolio
@@ -198,7 +210,7 @@ function Dashboard({ initialTab }) {
           </div>
           {cargos.length === 0 && <p className="muted empty">등록된 화물 없음</p>}
           {cargos.map((c) => (
-            <button key={c.address} className={`card ${selected === c.address ? "sel" : ""}`} onClick={() => setSelected(c.address)}>
+            <button key={c.address} className={`card s-${STATUS_CLASS[c.status]} ${selected === c.address ? "sel" : ""}`} onClick={() => setSelected(c.address)}>
               <div className="card-top">
                 <strong>{c.product}</strong>
                 <span className={`badge ${STATUS_CLASS[c.status]}`}>{c.statusName}</span>
@@ -208,7 +220,7 @@ function Dashboard({ initialTab }) {
               </div>
               <div className="card-bot">
                 <span className="temp">{c.lastTempC == null ? "—" : `${c.lastTempC.toFixed(1)}℃`}</span>
-                <span className="muted">대출한도 {usd(c.loanLimit)}</span>
+                <span className="muted">대출한도 <b className={`card-lim ${STATUS_CLASS[c.status]}`}>{won(c.loanLimit, c.krwPerUsd)}</b></span>
               </div>
               {c.pledged && (
                 <div className={`sim-tag ${c.marginCall ? "bad-text" : ""}`}>
@@ -251,10 +263,21 @@ function Dashboard({ initialTab }) {
         />
       )}
     </div>
+    </>
   );
 }
 
 const SIM_NAME = { normal: "정상 보관", door: "문 열림", failure: "냉동기 고장" };
+
+// 상태 판정 사유 (현재 온도와 과거 이력을 구분해 보여줌)
+function statusReason(d) {
+  if (d.status === 2) {
+    if (d.peakTempC != null && d.peakTempC >= d.criticalTempC) return `사유: 한계 ${d.criticalTempC}℃ 도달 (최고 ${d.peakTempC.toFixed(1)}℃)`;
+    return `사유: 기준 초과 누적 ${d.excursionSecs}초 > 허용 ${d.toleranceSecs}초`;
+  }
+  if (d.status === 1) return `사유: 기준 ${d.maxTempC}℃ 초과 이력 (최고 ${d.peakTempC?.toFixed(1)}℃)`;
+  return "";
+}
 
 // ───────── 화물 상세 ─────────
 function DetailView({ d, info, wallets, busy, verify, act, onVerify }) {
@@ -268,19 +291,40 @@ function DetailView({ d, info, wallets, busy, verify, act, onVerify }) {
 
   return (
     <>
-      <div className="detail-head">
-        <div>
-          <h2>
-            {d.product} <span className="muted">· {d.warehouse} · {d.weightKg.toLocaleString()}kg</span>
-          </h2>
-          <p className="muted small" style={{ margin: "4px 0 0" }}>
-            화물 증서 {d.weightKg.toLocaleString()}개 발행 (1kg = 1개)
+      <div className={`hero h-${STATUS_CLASS[d.status]}`}>
+        <div className="hero-id">
+          <div className="hero-k">
+            {d.warehouse} · {d.weightKg.toLocaleString()}kg
             {d.timeScale > 1 && ` · 시연 배속 1초 = ${fmtScale(d.timeScale)}`}
-          </p>
+          </div>
+          <h2>{d.product}</h2>
+          <div className="hero-status">
+            <span className="hero-icon">{["✓", "!", "✕", "■"][d.status]}</span>
+            {d.statusName}
+            <span className="hero-ltv">담보인정비율 {d.ltvBps / 100}%</span>
+          </div>
+          {statusReason(d) && <div className="hero-reason">{statusReason(d)}</div>}
+          {stale && <div className="hero-stale">⏸ 측정 중단 · 평가 보류</div>}
         </div>
-        <div className="head-right">
-          {stale && <span className="badge warn">⏸ 측정 중단 · 평가 보류</span>}
-          <span className={`badge big ${STATUS_CLASS[d.status]}`}>{d.statusName}</span>
+        <div className="hero-temp">
+          <div className="hero-k">현재 품온</div>
+          <Flash value={d.lastTempC} className="hero-big">{d.lastTempC == null ? "—" : `${d.lastTempC.toFixed(1)}℃`}</Flash>
+          <div className="hero-k">기준 {d.maxTempC}℃ · 한계 {d.criticalTempC}℃</div>
+          {d.status > 0 && d.status < 3 && d.lastTempC != null && d.lastTempC <= d.maxTempC && (
+            <div className="hero-note">지금은 기준 이내 · 과거 이력으로 판정</div>
+          )}
+        </div>
+        <div className="hero-money">
+          <div className="hero-k">대출한도</div>
+          <Flash value={d.loanLimit} className="hero-big">{won(d.loanLimit, d.krwPerUsd)}</Flash>
+          <div className="hero-k">{usdc(d.loanLimit)} · {d.pledged ? `대출 잔액 ${won(d.loanAmount, d.krwPerUsd)} (${d.lenderName})` : "대출 없음"}</div>
+          {d.pledged && (
+            <div className="usage" title="대출 잔액 ÷ 대출한도">
+              <div className="usage-bar"><i style={{ width: `${Math.min(100, d.loanLimit > 0 ? (d.loanAmount / d.loanLimit) * 100 : 100)}%` }} className={d.marginCall ? "over" : ""} /></div>
+              <span>{d.loanLimit > 0 ? `한도 사용 ${Math.round((d.loanAmount / d.loanLimit) * 100)}%` : `한도 초과 ${won(d.loanAmount - d.loanLimit, d.krwPerUsd)}`}</span>
+            </div>
+          )}
+          {d.marginCall && <div className="hero-alert">⚠ 담보 부족 {won(d.loanAmount - d.loanLimit, d.krwPerUsd)} · 보충 또는 일부 상환 필요</div>}
         </div>
       </div>
 
@@ -303,28 +347,28 @@ function DetailView({ d, info, wallets, busy, verify, act, onVerify }) {
       )}
 
       <div className="stats">
-        <Stat label="현재 품온" value={d.lastTempC == null ? "—" : `${d.lastTempC.toFixed(1)}℃`} sub={d.peakTempC == null ? null : `최고 ${d.peakTempC.toFixed(1)}℃`} />
-        <Stat label="남은 품질 수명" value={`${d.remainingDays18}일`} sub={`-18℃ 기준 · ${d.lifeUsedPct}% 소진`} tone={d.lifeUsedPct >= 30 ? "warn" : ""} />
+        <Stat label="최고 품온" value={d.peakTempC == null ? "—" : `${d.peakTempC.toFixed(1)}℃`} sub="입고 이후 최고값" />
+        <Stat label="남은 품질 수명" value={`${d.remainingDays18}일`} sub={`-18℃ 기준 · ${d.lifeUsedPct}% 소진`} tone={d.lifeUsedPct >= 100 ? "bad" : d.lifeUsedPct >= 30 ? "warn" : ""} />
         <Stat label="품질 저하 속도" value={d.lastTempC == null ? "—" : `${d.speedVs18}배`} sub="-18℃ 대비" tone={d.speedVs18 > 1.05 ? "warn" : ""} />
         <Stat label="기준 초과 누적" value={`${d.excursionSecs}초`} sub={`허용 ${d.toleranceSecs}초`} />
       </div>
 
       <div className="loan">
+        <h3 className="block-title">담보가치 계산</h3>
         <div className="loan-flow">
-          <Flow label="감정가" value={usd(d.appraisedValue)} sub={krw(d.appraisedValue, d.krwPerUsd)} />
+          <Flow label="감정가" value={won(d.appraisedValue, d.krwPerUsd)} sub={usdc(d.appraisedValue)} />
           <span className="op">× 남은 수명 {d.qualityBps / 100}%</span>
-          <Flow label="담보가치" value={usd(d.collateralValue)} sub={krw(d.collateralValue, d.krwPerUsd)} tone={STATUS_CLASS[d.status]} />
+          <Flow label="담보가치" value={won(d.collateralValue, d.krwPerUsd)} sub={usdc(d.collateralValue)} tone={STATUS_CLASS[d.status]} />
           <span className="op">× 담보인정비율 {d.ltvBps / 100}%</span>
-          <Flow label="대출한도" value={usd(d.loanLimit)} sub={krw(d.loanLimit, d.krwPerUsd)} tone={STATUS_CLASS[d.status]} />
+          <Flow label="대출한도" value={won(d.loanLimit, d.krwPerUsd)} sub={usdc(d.loanLimit)} tone={STATUS_CLASS[d.status]} />
           <span className="op">vs</span>
           <Flow
-            label={d.pledged ? "대출 잔액 (USDC)" : "대출 없음"}
-            value={d.pledged ? usd(d.loanAmount) : "—"}
-            sub={d.pledged ? krw(d.loanAmount, d.krwPerUsd) : ""}
+            label={d.pledged ? "대출 잔액" : "대출 없음"}
+            value={d.pledged ? won(d.loanAmount, d.krwPerUsd) : "—"}
+            sub={d.pledged ? usdc(d.loanAmount) : ""}
             tone={d.marginCall ? "bad" : ""}
           />
         </div>
-        {d.marginCall && <div className="margin">⚠ 담보 보충 필요 · 부족 {usd(d.loanAmount - d.loanLimit)}</div>}
         {d.status !== 3 && (
           <div className="controls">
             {!d.pledged ? (
@@ -333,7 +377,7 @@ function DetailView({ d, info, wallets, busy, verify, act, onVerify }) {
                 disabled={!!busy || d.loanLimit <= 0}
                 onClick={() => act("pledge", () => post("pledge", { loanAmountMicro: Math.floor(d.loanLimitMicro * 0.97) }))}
               >
-                대출 실행 · A저축은행 {usd(d.loanLimit * 0.97)}
+                대출 실행 · A저축은행 {won(d.loanLimit * 0.97, d.krwPerUsd)} <small>({usdc(d.loanLimit * 0.97)})</small>
               </button>
             ) : (
               <>
@@ -342,8 +386,8 @@ function DetailView({ d, info, wallets, busy, verify, act, onVerify }) {
                   B캐피탈 중복 담보 시도
                 </button>
                 {d.marginCall && (
-                  <button className="primary" disabled={!!busy} onClick={() => act("topup", () => post("repay", { amountMicro: d.loanAmountMicro - d.loanLimitMicro }))}>
-                    담보 보충 (일부 상환 {usd(d.loanAmount - d.loanLimit)})
+                  <button className="danger" disabled={!!busy} onClick={() => act("topup", () => post("repay", { amountMicro: d.loanAmountMicro - d.loanLimitMicro }))}>
+                    담보 보충 · 일부 상환 {won(d.loanAmount - d.loanLimit, d.krwPerUsd)} <small>({usdc(d.loanAmount - d.loanLimit)})</small>
                   </button>
                 )}
                 <button disabled={!!busy} onClick={() => act("repay", () => post("repay"))}>
@@ -356,6 +400,7 @@ function DetailView({ d, info, wallets, busy, verify, act, onVerify }) {
       </div>
 
       <div className="chart">
+        <h3 className="block-title">품온 · 남은 품질 수명 추이</h3>
         <ResponsiveContainer width="100%" height={260}>
           <LineChart data={chart} margin={{ top: 10, right: 0, bottom: 0, left: -10 }}>
             <CartesianGrid stroke="var(--grid)" vertical={false} />
@@ -363,9 +408,11 @@ function DetailView({ d, info, wallets, busy, verify, act, onVerify }) {
             <YAxis yAxisId="t" domain={[(min) => Math.floor(Math.min(min, -22)), (max) => Math.ceil(Math.max(max, d.criticalTempC + 2))]} tick={{ fontSize: 11, fill: "var(--muted)" }} unit="℃" />
             <YAxis yAxisId="l" orientation="right" domain={[0, 100]} tick={{ fontSize: 11, fill: "var(--life)" }} unit="%" width={44} />
             <Tooltip formatter={(v, name) => (name === "life" ? [`${v}%`, "남은 품질 수명"] : [`${v}℃`, "품온"])} />
+            <ReferenceArea yAxisId="t" y1={-60} y2={d.maxTempC} fill="#0e7490" fillOpacity={0.07} ifOverflow="hidden" />
+            <ReferenceArea yAxisId="t" y1={d.criticalTempC} y2={60} fill="#d0281e" fillOpacity={0.08} ifOverflow="hidden" />
             <ReferenceLine yAxisId="t" y={d.maxTempC} stroke="var(--warn)" strokeDasharray="4 4" label={{ value: `기준 ${d.maxTempC}℃`, fill: "var(--warn)", fontSize: 11, position: "insideTopLeft" }} />
             <ReferenceLine yAxisId="t" y={d.criticalTempC} stroke="var(--bad)" strokeDasharray="4 4" label={{ value: `한계 ${d.criticalTempC}℃`, fill: "var(--bad)", fontSize: 11, position: "insideTopLeft" }} />
-            <Line yAxisId="t" type="monotone" dataKey="temp" stroke="var(--accent)" strokeWidth={2.5} dot={false} isAnimationActive={false} />
+            <Line yAxisId="t" type="monotone" dataKey="temp" stroke="var(--accent)" strokeWidth={3} dot={false} isAnimationActive={false} />
             <Line yAxisId="l" type="monotone" dataKey="life" stroke="var(--life)" strokeWidth={2} strokeDasharray="6 3" dot={false} isAnimationActive={false} connectNulls />
           </LineChart>
         </ResponsiveContainer>
@@ -482,13 +529,18 @@ function Portfolio({ cargos, onOpen }) {
   const avgLife = loans.length ? sum(loans, (c) => 100 - c.lifeUsedPct) / loans.length : null;
   return (
     <section className="portfolio">
-      <h2>A저축은행 · 냉동 수산물 담보대출 현황</h2>
-      <p className="muted small">담보 화물의 실재·품질·중복 여부 실시간 확인</p>
+      <div className="port-head">
+        <div>
+          <div className="hero-k">대출기관 화면</div>
+          <h2>A저축은행 · 냉동 수산물 담보대출 현황</h2>
+        </div>
+        <span className={`port-flag ${calls.length ? "bad" : "ok"}`}>{calls.length ? `⚠ 담보 보충 필요 ${calls.length}건` : "✓ 전 담보 정상"}</span>
+      </div>
       <div className="kpis">
         <Stat label="담보 화물" value={`${loans.length}건`} sub={`${sum(loans, (c) => c.weightKg).toLocaleString()}kg`} />
-        <Stat label="대출 잔액 합계" value={usd(sum(loans, (c) => c.loanAmount))} />
-        <Stat label="현재 대출한도 합계" value={usd(sum(loans, (c) => c.loanLimit))} />
-        <Stat label="담보 보충 필요" value={`${calls.length}건`} sub={calls.length ? `부족 ${usd(sum(calls, (c) => c.loanAmount - c.loanLimit))}` : "없음"} tone={calls.length ? "bad" : "ok"} />
+        <Stat label="대출 잔액 합계" value={won(sum(loans, (c) => c.loanAmount))} sub={usdc(sum(loans, (c) => c.loanAmount))} tone="key" />
+        <Stat label="현재 대출한도 합계" value={won(sum(loans, (c) => c.loanLimit))} sub={usdc(sum(loans, (c) => c.loanLimit))} />
+        <Stat label="담보 보충 필요" value={`${calls.length}건`} sub={calls.length ? `부족 ${won(sum(calls, (c) => c.loanAmount - c.loanLimit))}` : "없음"} tone={calls.length ? "bad" : "ok"} />
         <Stat label="평균 남은 품질 수명" value={avgLife == null ? "—" : `${avgLife.toFixed(1)}%`} />
       </div>
       {loans.length === 0 ? (
@@ -509,16 +561,16 @@ function Portfolio({ cargos, onOpen }) {
             </thead>
             <tbody>
               {loans.map((c) => (
-                <tr key={c.address} onClick={() => onOpen(c.address)} style={{ cursor: "pointer" }}>
+                <tr key={c.address} className={c.marginCall ? "row-bad" : ""} onClick={() => onOpen(c.address)} style={{ cursor: "pointer" }}>
                   <td>
                     {c.product} <span className="muted small">{c.warehouse}</span>
                   </td>
                   <td className={["ok-text", "warn-text", "bad-text", ""][c.status]}>{c.statusName}{isStale(c) ? " · 측정 중단" : ""}</td>
                   <td>{c.lastTempC == null ? "—" : `${c.lastTempC.toFixed(1)}℃`}</td>
                   <td>{(100 - c.lifeUsedPct).toFixed(1)}%</td>
-                  <td>{usd(c.loanAmount)}</td>
-                  <td>{usd(c.loanLimit)}</td>
-                  <td className={c.marginCall ? "bad-text" : "muted"}>{c.marginCall ? usd(c.loanAmount - c.loanLimit) : "—"}</td>
+                  <td>{won(c.loanAmount)}</td>
+                  <td>{won(c.loanLimit)}</td>
+                  <td className={c.marginCall ? "bad-text" : "muted"}>{c.marginCall ? won(c.loanAmount - c.loanLimit) : "—"}</td>
                 </tr>
               ))}
             </tbody>
@@ -546,8 +598,8 @@ function Portfolio({ cargos, onOpen }) {
                     </td>
                     <td>−{(sum(r, (x) => x.lossPct) / r.length).toFixed(2)}%p</td>
                     <td className={["ok-text", "warn-text", "bad-text"][worst]}>{["정상", "주의", "이탈"][worst]}</td>
-                    <td>{usd(sum(r, (x) => x.limit))}</td>
-                    <td className={sum(r, (x) => x.short) > 0 ? "bad-text" : "muted"}>{usd(sum(r, (x) => x.short))}</td>
+                    <td>{won(sum(r, (x) => x.limit))}</td>
+                    <td className={sum(r, (x) => x.short) > 0 ? "bad-text" : "muted"}>{won(sum(r, (x) => x.short))}</td>
                   </tr>
                 );
               })}
@@ -582,11 +634,11 @@ function Certificate({ addr }) {
     ["현재 상태", `${c.statusName}${isStale(c) ? " (측정 중단)" : ""}`],
     ["현재 품온 / 최고 품온", c.lastTempC == null ? "—" : `${c.lastTempC.toFixed(1)}℃ / ${c.peakTempC.toFixed(1)}℃`],
     ["남은 품질 수명", `${c.remainingDays18}일 (-18℃ 기준, ${c.lifeUsedPct}% 소진)`],
-    ["감정가", `${usd(c.appraisedValue)} (${krw(c.appraisedValue, c.krwPerUsd)})`],
-    ["담보가치", `${usd(c.collateralValue)} (${krw(c.collateralValue, c.krwPerUsd)})`],
+    ["감정가", `${won(c.appraisedValue, c.krwPerUsd)} (${usdc(c.appraisedValue)})`],
+    ["담보가치", `${won(c.collateralValue, c.krwPerUsd)} (${usdc(c.collateralValue)})`],
     ["담보인정비율", `${c.ltvBps / 100}%`],
-    ["대출한도", usd(c.loanLimit)],
-    ["질권자 / 대출 잔액", c.pledged ? `${c.lenderName} / ${usd(c.loanAmount)}` : "설정 없음"],
+    ["대출한도", `${won(c.loanLimit, c.krwPerUsd)} (${usdc(c.loanLimit)})`],
+    ["질권자 / 대출 잔액", c.pledged ? `${c.lenderName} / ${won(c.loanAmount, c.krwPerUsd)}` : "설정 없음"],
     ["온도 기록", `${c.readingCount}건`],
     ["기록 무결성", v ? (v.ok ? "✓ 원본과 블록체인 기록 일치" : "✗ 불일치") : "확인 중"],
   ];
@@ -624,6 +676,23 @@ function Certificate({ addr }) {
 }
 
 // ───────── 작은 부품 ─────────
+// 값이 바뀌면 잠깐 강조 (시연 중 변화가 눈에 띄게)
+function Flash({ value, className, children }) {
+  const [k, setK] = useState(0);
+  const prev = React.useRef(value);
+  useEffect(() => {
+    if (prev.current !== value) {
+      prev.current = value;
+      setK((x) => x + 1);
+    }
+  }, [value]);
+  return (
+    <div key={k} className={`${className} ${k ? "flash" : ""}`}>
+      {children}
+    </div>
+  );
+}
+
 function Flow({ label, value, tone, sub }) {
   return (
     <div className={`flow ${tone || ""}`}>
