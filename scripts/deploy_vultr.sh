@@ -9,7 +9,7 @@ mkdir -p /tmp/fc_stage/frozenchain/{server,target/idl,web}
 rm -rf /tmp/fc_stage/frozenchain/server/* /tmp/fc_stage/frozenchain/web/*
 cp server/index.js server/package.json server/package-lock.json /tmp/fc_stage/frozenchain/server/
 cp server/lender.json server/lender_b.json server/usdc_mint.json /tmp/fc_stage/frozenchain/server/
-cp -r server/data /tmp/fc_stage/frozenchain/server/ 2>/dev/null || true
+# server/data(온도 원본·거래 내역·화물 목록)는 서버 쪽 것을 유지하므로 보내지 않음
 cp target/idl/cold_rwa.json /tmp/fc_stage/frozenchain/target/idl/
 cp -r web/dist /tmp/fc_stage/frozenchain/web/
 cp ~/.config/solana/id.json /tmp/fc_stage/frozenchain/operator.json   # devnet 운영자 키 (테스트 SOL 만)

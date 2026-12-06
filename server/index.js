@@ -162,6 +162,30 @@ function appendLog(cargo, row) {
   fs.appendFileSync(fileOf(cargo), JSON.stringify(row) + "\n");
 }
 
+// ───────── 화물 주소 목록 (서버가 기억) ─────────
+const REG_PATH = path.join(DATA_DIR, "cargos.json");
+const registry = new Set(fs.existsSync(REG_PATH) ? JSON.parse(fs.readFileSync(REG_PATH, "utf8")) : []);
+function saveRegistry() {
+  fs.writeFileSync(REG_PATH, JSON.stringify([...registry]));
+}
+async function loadRegistered() {
+  const keys = [...registry].map((a) => new PublicKey(a));
+  const out = [];
+  for (let i = 0; i < keys.length; i += 100) {
+    const chunk = keys.slice(i, i + 100);
+    const infos = await withRetry(() => connection.getMultipleAccountsInfo(chunk));
+    infos.forEach((info, j) => {
+      if (!info || info.data.length !== CARGO_SIZE) return; // 없거나 예전 구조
+      try {
+        out.push({ publicKey: chunk[j], account: program.coder.accounts.decode("cargo", info.data) });
+      } catch {
+        /* 예전 구조 */
+      }
+    });
+  }
+  return out;
+}
+
 // 체인과 같은 방식으로 해시 체인 계산
 function chainStep(prev, tempX10, ts, dataHash) {
   const t = Buffer.alloc(2);
@@ -384,21 +408,9 @@ app.get("/api/info", async (_req, res) => {
 app.get("/api/cargos", async (_req, res, next) => {
   try {
     // 예전 구조(품질 수명 이전)로 만든 화물 계정은 읽히지 않으므로 건너뜀
-    const all = await cached("all", async () => {
-      const raw = await connection.getProgramAccounts(program.programId, {
-        // 현재 구조의 계정 크기(8 + INIT_SPACE = 339)만. 예전 구조(315)는 잘못 읽히므로 제외
-        filters: [{ memcmp: program.coder.accounts.memcmp("cargo") }, { dataSize: CARGO_SIZE }],
-      });
-      const out = [];
-      for (const r of raw) {
-        try {
-          out.push({ publicKey: r.pubkey, account: program.coder.accounts.decode("cargo", r.account.data) });
-        } catch {
-          /* 예전 구조 */
-        }
-      }
-      return out;
-    });
+    // 화물 주소 목록(registry)을 서버가 기억하고, 한 번의 getMultipleAccounts 로 읽는다
+    // (공개 devnet 은 getProgramAccounts 를 매우 엄격히 제한)
+    const all = await cached("all", () => loadRegistered());
     const list = all
       .map((x) => ({ ...cargoJson(x.publicKey, x.account), sim: sims.get(x.publicKey.toBase58())?.mode || null }))
       .sort((a, b) => b.createdTs - a.createdTs);
@@ -438,6 +450,8 @@ app.post("/api/cargos", async (req, res, next) => {
       )
       .accountsPartial({ owner, cargo, mint, ownerTokenAccount })
       .rpc());
+    registry.add(cargo.toBase58());
+    saveRegistry();
     addEvent(cargo.toBase58(), "register", `입고 등록 · 화물 토큰 ${Number(b.weightKg || 1000).toLocaleString()}개 발행 (1kg = 1개)`, sig);
     res.json({ address: cargo.toBase58(), mint: mint.toBase58(), sig });
   } catch (e) {
@@ -625,15 +639,27 @@ app.use((err, _req, res, _next) => {
 });
 
 await ensureUsdc();
+// 화물 주소 목록이 비어 있으면 한 번만 체인 전체를 훑어 채운다
+if (registry.size === 0) {
+  try {
+    const raw = await withRetry(() =>
+      connection.getProgramAccounts(program.programId, {
+        filters: [{ memcmp: program.coder.accounts.memcmp("cargo") }, { dataSize: CARGO_SIZE }],
+        dataSlice: { offset: 0, length: 0 },
+      })
+    , 6);
+    for (const r of raw) registry.add(r.pubkey.toBase58());
+    saveRegistry();
+    console.log(`화물 주소 ${registry.size}개 불러옴`);
+  } catch (e) {
+    console.error("화물 주소 불러오기 실패", e.message);
+  }
+}
 // 재시작해도 실제 시간 샘플 화물(배속 1, 출고 전)은 정상 보관 시뮬레이터를 다시 켠다
 if (process.env.AUTO_SAMPLE_SIM !== "0") {
   try {
-    const raw = await connection.getProgramAccounts(program.programId, {
-      filters: [{ memcmp: program.coder.accounts.memcmp("cargo") }, { dataSize: CARGO_SIZE }],
-    });
-    for (const r of raw) {
-      const a = program.coder.accounts.decode("cargo", r.account.data);
-      if (a.status !== 3 && a.timeScale === 1) sims.set(r.pubkey.toBase58(), { mode: "normal", temp: -20 });
+    for (const x of await loadRegistered()) {
+      if (x.account.status !== 3 && x.account.timeScale === 1) sims.set(x.publicKey.toBase58(), { mode: "normal", temp: -20 });
     }
     console.log(`샘플 시뮬레이터 ${sims.size}개 재시작`);
   } catch (e) {
