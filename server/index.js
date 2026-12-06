@@ -36,6 +36,10 @@ const IDL_PATH = path.join(__dirname, "..", "target", "idl", "cold_rwa.json");
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
+// 공개 RPC 의 429(요청 과다) 등 일시 오류로 프로세스가 죽지 않게
+process.on("unhandledRejection", (e) => console.error("[unhandled]", e?.message || e));
+process.on("uncaughtException", (e) => console.error("[uncaught]", e?.message || e));
+
 const operator = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(fs.readFileSync(KEYPAIR, "utf8"))));
 const connection = new Connection(RPC_URL, "confirmed");
 const provider = new AnchorProvider(connection, new Wallet(operator), { commitment: "confirmed" });
@@ -203,7 +207,7 @@ function cargoJson(pubkey, a) {
 }
 
 // 공개 RPC 429 방지용 짧은 캐시 (쓰기 요청이 오면 비움)
-const CACHE_MS = Number(process.env.CACHE_MS || 2500);
+const CACHE_MS = Number(process.env.CACHE_MS || 4000);
 const cache = new Map();
 async function cached(key, fn) {
   const hit = cache.get(key);
@@ -574,6 +578,21 @@ app.use((err, _req, res, _next) => {
 });
 
 await ensureUsdc();
+// 재시작해도 실제 시간 샘플 화물(배속 1, 출고 전)은 정상 보관 시뮬레이터를 다시 켠다
+if (process.env.AUTO_SAMPLE_SIM !== "0") {
+  try {
+    const raw = await connection.getProgramAccounts(program.programId, {
+      filters: [{ memcmp: program.coder.accounts.memcmp("cargo") }, { dataSize: CARGO_SIZE }],
+    });
+    for (const r of raw) {
+      const a = program.coder.accounts.decode("cargo", r.account.data);
+      if (a.status !== 3 && a.timeScale === 1) sims.set(r.pubkey.toBase58(), { mode: "normal", temp: -20 });
+    }
+    console.log(`샘플 시뮬레이터 ${sims.size}개 재시작`);
+  } catch (e) {
+    console.error("샘플 시뮬레이터 복구 실패", e.message);
+  }
+}
 app.listen(PORT, () => {
   console.log(`cold-rwa 서버 http://localhost:${PORT} | 테스트 USDC ${usdcMint.toBase58()}`);
   console.log(`  RPC ${RPC_URL} | 프로그램 ${program.programId.toBase58()} | 운영자 ${operator.publicKey.toBase58()}`);

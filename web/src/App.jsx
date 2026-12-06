@@ -73,14 +73,14 @@ export default function App() {
   useEffect(() => {
     api("/api/info").then(setInfo).catch((e) => setErr(e.message));
     loadList();
-    const t = setInterval(loadList, 3000);
+    const t = setInterval(loadList, 5000);
     return () => clearInterval(t);
   }, [loadList]);
 
   useEffect(() => {
     setVerify(null);
     loadDetail();
-    const t = setInterval(loadDetail, 2000);
+    const t = setInterval(loadDetail, 3000);
     return () => clearInterval(t);
   }, [loadDetail]);
 
@@ -111,12 +111,13 @@ export default function App() {
     [detail]
   );
 
-  const [tab, setTab] = useState("cargo"); // cargo | lender
+  // 주소 끝에 #lender 를 붙이면 대출기관 화면으로 바로 열림
+  const [tab, setTab] = useState(() => (location.hash === "#lender" ? "lender" : "cargo")); // cargo | lender
   const [wallets, setWallets] = useState(null);
   useEffect(() => {
     const load = () => api("/api/wallets").then(setWallets).catch(() => {});
     load();
-    const t = setInterval(load, 5000);
+    const t = setInterval(load, 10000);
     return () => clearInterval(t);
   }, []);
 
