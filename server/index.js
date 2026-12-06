@@ -16,7 +16,13 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import anchor from "@coral-xyz/anchor";
 import { Connection, Keypair, PublicKey } from "@solana/web3.js";
-import { getAssociatedTokenAddressSync } from "@solana/spl-token";
+import {
+  getAssociatedTokenAddressSync,
+  createMint,
+  getOrCreateAssociatedTokenAccount,
+  mintTo,
+  getAccount,
+} from "@solana/spl-token";
 
 const { AnchorProvider, Program, Wallet, BN } = anchor;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -58,6 +64,42 @@ function lenderName(pk) {
   return "외부 대출기관";
 }
 
+// ───────── 정산용 테스트 스테이블코인 (devnet "테스트 USDC", 소수 6자리) ─────────
+// 실제 USDC 가 아니라 이 데모가 발행한 같은 규격의 SPL 토큰. 감정가 입력(원)은 고정 환율로 환산
+const KRW_PER_USD = Number(process.env.KRW_PER_USD || 1400);
+const USDC_DECIMALS = 6;
+const USDC_MINT_PATH = path.join(__dirname, "usdc_mint.json");
+const toMicro = (usd) => Math.round(Number(usd) * 10 ** USDC_DECIMALS);
+const fromMicro = (m) => Math.round(Number(m.toString()) / 10 ** (USDC_DECIMALS - 2)) / 100;
+
+let usdcMint = null; // PublicKey
+async function ensureUsdc() {
+  if (!fs.existsSync(USDC_MINT_PATH)) fs.writeFileSync(USDC_MINT_PATH, JSON.stringify([...Keypair.generate().secretKey]));
+  const kp = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(fs.readFileSync(USDC_MINT_PATH, "utf8"))));
+  const info = await connection.getAccountInfo(kp.publicKey);
+  if (!info) {
+    await createMint(connection, operator, operator.publicKey, null, USDC_DECIMALS, kp);
+    console.log("테스트 USDC 민트 생성", kp.publicKey.toBase58());
+  }
+  usdcMint = kp.publicKey;
+  // 지갑(ATA) 만들고 대출기관 잔고 채우기 (수수료·임대료는 운영자 부담)
+  for (const id of Object.keys(LENDERS)) {
+    const acct = await getOrCreateAssociatedTokenAccount(connection, operator, usdcMint, ensureLender(id).publicKey);
+    if (Number(acct.amount) < toMicro(100000)) {
+      await mintTo(connection, operator, usdcMint, acct.address, operator, toMicro(1000000));
+    }
+  }
+  await getOrCreateAssociatedTokenAccount(connection, operator, usdcMint, operator.publicKey);
+}
+const usdcAta = (owner) => getAssociatedTokenAddressSync(usdcMint, owner);
+async function usdcBalance(owner) {
+  try {
+    return fromMicro((await getAccount(connection, usdcAta(owner))).amount);
+  } catch {
+    return 0;
+  }
+}
+
 // ───────── 원본 기록 저장 ─────────
 const fileOf = (cargo) => path.join(DATA_DIR, `${cargo}.jsonl`);
 function readLog(cargo) {
@@ -92,7 +134,7 @@ const FISH_PRESETS = {
 // 시연 배속 기본: 1초 = 6시간
 const DEMO_TIME_SCALE = 21600;
 // 화물 계정 크기 (programs/cold_rwa Cargo 구조: 8 + INIT_SPACE)
-const CARGO_SIZE = Number(process.env.CARGO_SIZE || 339);
+const CARGO_SIZE = Number(process.env.CARGO_SIZE || 371);
 
 function pslDays(temps, days, tX10) {
   const x = temps.map(Number);
@@ -133,17 +175,22 @@ function cargoJson(pubkey, a) {
     maxTempC: a.maxTempX10 / 10,
     criticalTempC: a.criticalTempX10 / 10,
     toleranceSecs: a.toleranceSecs,
-    appraisedValue: value,
+    // 금액은 모두 테스트 USDC 단위(체인에는 소수 6자리 정수로 저장)
+    appraisedValue: fromMicro(value),
     status: a.status,
     statusName: STATUS[a.status] ?? "?",
     qualityBps: a.qualityBps,
-    collateralValue: collateral,
+    collateralValue: fromMicro(collateral),
     ltvBps: a.ltvBps,
-    loanLimit: Math.floor((collateral * a.ltvBps) / 10000),
+    loanLimit: fromMicro(Math.floor((collateral * a.ltvBps) / 10000)),
+    loanLimitMicro: Math.floor((collateral * a.ltvBps) / 10000),
     pledged,
     lender: pledged ? a.lender.toBase58() : null,
     lenderName: pledged ? lenderName(a.lender) : null,
-    loanAmount: Number(a.loanAmount.toString()),
+    loanAmount: fromMicro(a.loanAmount),
+    loanAmountMicro: Number(a.loanAmount.toString()),
+    loanMint: a.loanMint.toBase58(),
+    krwPerUsd: KRW_PER_USD,
     marginCall: a.marginCall,
     readingCount: a.readingCount,
     lastTempC: a.readingCount > 0 ? a.lastTempX10 / 10 : null,
@@ -202,7 +249,22 @@ async function recordReading(cargo, tempC, sensorId = "sim") {
       .rpc();
 
     const logHash = chainStep(Buffer.from(onchain.logHash), tempX10, ts, dataHash);
-    const row = { raw: rawStr, tempX10, ts, dataHash: dataHash.toString("hex"), logHash: logHash.toString("hex"), sig };
+    // 체인과 같은 계산으로 이 기록 뒤의 소진 수명(%)을 함께 저장 (그래프용)
+    let usedPpb = Number(onchain.lifeUsedPpb.toString());
+    if (onchain.readingCount > 0) {
+      const tAvg = Math.trunc((onchain.lastTempX10 + tempX10) / 2);
+      const eff = (ts - lastTs) * onchain.timeScale;
+      usedPpb = Math.min(1e9, usedPpb + Math.floor((eff / (pslDays(onchain.pslTempsX10, onchain.pslDays, tAvg) * 86400)) * 1e9));
+    }
+    const row = {
+      raw: rawStr,
+      tempX10,
+      ts,
+      dataHash: dataHash.toString("hex"),
+      logHash: logHash.toString("hex"),
+      sig,
+      lifeLeftPct: Math.round((1 - usedPpb / 1e9) * 1000) / 10,
+    };
     appendLog(cargo, row);
     clearCache();
     return row;
@@ -257,6 +319,7 @@ app.use((req, _res, next) => {
   if (req.method === "POST") clearCache();
   next();
 });
+app.use((req, res, next) => eventLogger(req, res, next));
 
 app.get("/api/info", async (_req, res) => {
   const bal = await cached("bal", () => connection.getBalance(operator.publicKey)).catch(() => null);
@@ -318,14 +381,17 @@ app.post("/api/cargos", async (req, res, next) => {
         Math.round(Number(b.maxTempC ?? -18) * 10),
         Math.round(Number(b.criticalTempC ?? -12) * 10),
         Number(b.toleranceSecs ?? 60),
-        new BN(Number(b.appraisedValue || 10000000)),
+        // 감정가: 원 입력 → 테스트 USDC(소수 6자리)로 환산
+        new BN(toMicro(Number(b.appraisedValue || 10000000) / KRW_PER_USD)),
         operator.publicKey,
         (FISH_PRESETS[b.fishType] || FISH_PRESETS.fatty).temps,
         (FISH_PRESETS[b.fishType] || FISH_PRESETS.fatty).days,
-        Number(b.timeScale || DEMO_TIME_SCALE)
+        Number(b.timeScale || DEMO_TIME_SCALE),
+        usdcMint
       )
       .accountsPartial({ owner, cargo, mint, ownerTokenAccount })
       .rpc();
+    addEvent(cargo.toBase58(), "register", `입고 등록 · 화물 토큰 ${Number(b.weightKg || 1000).toLocaleString()}개 발행 (1kg = 1개)`, sig);
     res.json({ address: cargo.toBase58(), mint: mint.toBase58(), sig });
   } catch (e) {
     next(e);
@@ -335,7 +401,12 @@ app.post("/api/cargos", async (req, res, next) => {
 app.get("/api/cargos/:addr", async (req, res, next) => {
   try {
     const c = await fetchCargo(req.params.addr);
-    res.json({ ...c, sim: sims.get(req.params.addr)?.mode || null, readings: readLog(req.params.addr) });
+    res.json({
+      ...c,
+      sim: sims.get(req.params.addr)?.mode || null,
+      readings: readLog(req.params.addr),
+      events: events[req.params.addr] || [],
+    });
   } catch (e) {
     next(e);
   }
@@ -372,21 +443,26 @@ app.post("/api/cargos/:addr/sim", async (req, res) => {
   res.json({ cargo: addr, mode: sims.get(addr)?.mode || null });
 });
 
-// 질권 설정 (데모: 서버가 소유자·대출기관 키를 모두 가짐) { loanAmount, lender: "A"|"B" }
+// 질권 설정 + 대출금 USDC 송금 (데모: 서버가 화주·대출기관 키를 모두 가짐)
+// { loanAmount(USDC) | loanAmountMicro, lender: "A"|"B" }
 app.post("/api/cargos/:addr/pledge", async (req, res, next) => {
   try {
     const cargo = new PublicKey(req.params.addr);
     const a = await program.account.cargo.fetch(cargo);
     const lid = req.body?.lender === "B" ? "B" : "A";
     const lender = ensureLender(lid);
+    const micro = req.body?.loanAmountMicro != null ? Number(req.body.loanAmountMicro) : toMicro(req.body?.loanAmount || 0);
     const sig = await program.methods
-      .pledgeCargo(new BN(Number(req.body?.loanAmount || 0)))
+      .pledgeCargo(new BN(micro))
       .accountsPartial({
         owner: operator.publicKey,
         lender: lender.publicKey,
         cargo,
         mint: a.mint,
         ownerTokenAccount: getAssociatedTokenAddressSync(a.mint, operator.publicKey),
+        loanMint: a.loanMint,
+        lenderSettle: getAssociatedTokenAddressSync(a.loanMint, lender.publicKey),
+        ownerSettle: getAssociatedTokenAddressSync(a.loanMint, operator.publicKey),
       })
       .signers([lender])
       .rpc();
@@ -396,23 +472,69 @@ app.post("/api/cargos/:addr/pledge", async (req, res, next) => {
   }
 });
 
+// 상환 (화주 서명): { amount(USDC) } 0 또는 생략 = 전액, 일부면 담보 보충
 app.post("/api/cargos/:addr/repay", async (req, res, next) => {
   try {
     const cargo = new PublicKey(req.params.addr);
     const a = await program.account.cargo.fetch(cargo);
-    const lender = Object.keys(LENDERS).map(ensureLender).find((k) => k.publicKey.equals(a.lender));
-    if (!lender) return res.status(400).json({ error: "이 서버가 모르는 대출기관입니다" });
+    const micro = req.body?.amountMicro != null ? Number(req.body.amountMicro) : toMicro(req.body?.amount || 0);
     const sig = await program.methods
-      .repayLoan()
+      .repayLoan(new BN(micro))
       .accountsPartial({
-        lender: lender.publicKey,
+        owner: operator.publicKey,
         cargo,
         mint: a.mint,
-        ownerTokenAccount: getAssociatedTokenAddressSync(a.mint, a.owner),
+        ownerTokenAccount: getAssociatedTokenAddressSync(a.mint, operator.publicKey),
+        loanMint: a.loanMint,
+        ownerSettle: getAssociatedTokenAddressSync(a.loanMint, operator.publicKey),
+        lenderSettle: getAssociatedTokenAddressSync(a.loanMint, a.lender),
       })
-      .signers([lender])
       .rpc();
     res.json({ sig });
+  } catch (e) {
+    next(e);
+  }
+});
+
+// 화물별 금융 거래 내역 (서버 메모리 + 파일). 각 항목은 체인 트랜잭션 서명을 가진다
+const EVENTS_PATH = path.join(DATA_DIR, "events.json");
+const events = fs.existsSync(EVENTS_PATH) ? JSON.parse(fs.readFileSync(EVENTS_PATH, "utf8")) : {};
+function addEvent(cargo, kind, text, sig) {
+  (events[cargo] ||= []).push({ kind, text, sig, ts: Math.floor(Date.now() / 1000) });
+  fs.writeFileSync(EVENTS_PATH, JSON.stringify(events));
+}
+function eventLogger(req, res, next) {
+  // 성공한 쓰기 요청을 거래 내역에 남김
+  const m = req.path.match(/^\/api\/cargos\/([^/]+)\/(pledge|repay|release)$/);
+  if (req.method !== "POST" || !m) return next();
+  const json = res.json.bind(res);
+  res.json = (body) => {
+    if (body?.sig) {
+      const b = req.body || {};
+      const text =
+        m[2] === "pledge"
+          ? `${LENDERS[b.lender === "B" ? "B" : "A"].name} → 화주 대출금 송금 · 질권 설정`
+          : m[2] === "repay"
+            ? b.amount || b.amountMicro
+              ? `화주 → 대출기관 일부 상환 (담보 보충)`
+              : `화주 → 대출기관 전액 상환 · 동결 해제`
+            : `출고 · 화물 토큰 소각`;
+      addEvent(m[1], m[2], text, body.sig);
+    }
+    return json(body);
+  };
+  next();
+}
+
+// 지갑 잔고 (테스트 USDC)
+app.get("/api/wallets", async (_req, res, next) => {
+  try {
+    const list = [{ id: "owner", name: "화주(수산 유통사)", pk: operator.publicKey }];
+    for (const id of Object.keys(LENDERS)) list.push({ id, name: LENDERS[id].name, pk: ensureLender(id).publicKey });
+    const out = await cached("wallets", () =>
+      Promise.all(list.map(async (w) => ({ id: w.id, name: w.name, address: w.pk.toBase58(), usdc: await usdcBalance(w.pk) })))
+    );
+    res.json({ usdcMint: usdcMint.toBase58(), krwPerUsd: KRW_PER_USD, wallets: out });
   } catch (e) {
     next(e);
   }
@@ -451,7 +573,8 @@ app.use((err, _req, res, _next) => {
   res.status(500).json({ error: msg });
 });
 
+await ensureUsdc();
 app.listen(PORT, () => {
-  console.log(`cold-rwa 서버 http://localhost:${PORT}`);
+  console.log(`cold-rwa 서버 http://localhost:${PORT} | 테스트 USDC ${usdcMint.toBase58()}`);
   console.log(`  RPC ${RPC_URL} | 프로그램 ${program.programId.toBase58()} | 운영자 ${operator.publicKey.toBase58()}`);
 });

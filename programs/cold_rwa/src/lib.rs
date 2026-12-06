@@ -6,7 +6,8 @@
 //!                        기준을 벗어나면 상태(정상→주의→이탈)와 담보인정비율(LTV)이 자동으로 바뀐다.
 //! 3. pledge_cargo     : 소유자와 대출기관이 함께 서명해 질권을 설정한다. 토큰 계정을 동결해
 //!                        같은 물량을 다른 곳에 또 담보로 잡을 수 없게 한다(이중담보 방지).
-//! 4. repay_loan       : 대출기관이 상환을 확인하면 동결을 푼다.
+//!                        대출금은 같은 거래 안에서 스테이블코인(USDC)으로 대출기관 → 화주에게 송금된다.
+//! 4. repay_loan       : 화주가 스테이블코인으로 상환한다(일부 상환 = 담보 보충). 전액 갚으면 동결이 풀린다.
 //! 5. release_cargo    : 출고 시 소유자가 토큰 전량을 소각하고 화물을 '출고' 상태로 닫는다.
 //!
 //! 담보가치 = 감정가 × 품질계수(quality_bps) / 대출한도 = 담보가치 × LTV
@@ -24,7 +25,7 @@
 use anchor_lang::prelude::*;
 use anchor_lang::solana_program::hash::hashv;
 use anchor_spl::associated_token::AssociatedToken;
-use anchor_spl::token::{self, Burn, FreezeAccount, Mint, MintTo, ThawAccount, Token, TokenAccount};
+use anchor_spl::token::{self, Burn, FreezeAccount, Mint, MintTo, ThawAccount, Token, TokenAccount, Transfer};
 
 declare_id!("GYxERZ4CuAsnPLNXuZovmf6iPaCj6cgctB3tnFpEwHcC");
 
@@ -99,6 +100,7 @@ pub mod cold_rwa {
         psl_temps_x10: [i16; PSL_POINTS],
         psl_days: [u16; PSL_POINTS],
         time_scale: u32,
+        loan_mint: Pubkey,
     ) -> Result<()> {
         require!(product.len() <= Cargo::MAX_TEXT, ColdError::TextTooLong);
         require!(psl_days.iter().all(|d| *d > 0), ColdError::InvalidPsl);
@@ -129,6 +131,7 @@ pub mod cold_rwa {
         c.status = STATUS_NORMAL;
         c.lender = Pubkey::default();
         c.loan_amount = 0;
+        c.loan_mint = loan_mint;
         c.psl_temps_x10 = psl_temps_x10;
         c.psl_days = psl_days;
         c.time_scale = time_scale;
@@ -273,6 +276,19 @@ pub mod cold_rwa {
             &[seeds],
         ))?;
 
+        // 대출금 송금: 대출기관 스테이블코인 계정 → 화주 계정 (같은 거래 안에서 원자적으로)
+        token::transfer(
+            CpiContext::new(
+                ctx.accounts.token_program.to_account_info(),
+                Transfer {
+                    from: ctx.accounts.lender_settle.to_account_info(),
+                    to: ctx.accounts.owner_settle.to_account_info(),
+                    authority: ctx.accounts.lender.to_account_info(),
+                },
+            ),
+            loan_amount,
+        )?;
+
         let cargo_key = ctx.accounts.cargo.key();
         let c = &mut ctx.accounts.cargo;
         c.lender = ctx.accounts.lender.key();
@@ -286,29 +302,56 @@ pub mod cold_rwa {
         Ok(())
     }
 
-    /// 상환 확인: 대출기관 서명으로 질권 해제 + 토큰 동결 해제
-    pub fn repay_loan(ctx: Context<RepayLoan>) -> Result<()> {
+    /// 상환: 화주가 스테이블코인으로 대출기관에 갚는다. amount = 0 이면 전액.
+    /// 일부 상환은 담보 보충(대출 잔액을 한도 아래로), 전액 상환하면 질권 해제 + 토큰 동결 해제.
+    pub fn repay_loan(ctx: Context<RepayLoan>, amount: u64) -> Result<()> {
         let c = &ctx.accounts.cargo;
-        let owner_key = c.owner;
-        let id_bytes = c.cargo_id.to_le_bytes();
-        let bump = c.bump;
-        let seeds: &[&[u8]] = &[b"cargo", owner_key.as_ref(), &id_bytes, &[bump]];
-        token::thaw_account(CpiContext::new_with_signer(
-            ctx.accounts.token_program.to_account_info(),
-            ThawAccount {
-                account: ctx.accounts.owner_token_account.to_account_info(),
-                mint: ctx.accounts.mint.to_account_info(),
-                authority: ctx.accounts.cargo.to_account_info(),
-            },
-            &[seeds],
-        ))?;
+        require!(c.lender != Pubkey::default(), ColdError::NotPledged);
+        let pay = if amount == 0 { c.loan_amount } else { amount };
+        require!(pay > 0 && pay <= c.loan_amount, ColdError::InvalidAmount);
+
+        token::transfer(
+            CpiContext::new(
+                ctx.accounts.token_program.to_account_info(),
+                Transfer {
+                    from: ctx.accounts.owner_settle.to_account_info(),
+                    to: ctx.accounts.lender_settle.to_account_info(),
+                    authority: ctx.accounts.owner.to_account_info(),
+                },
+            ),
+            pay,
+        )?;
+
+        let full = pay == c.loan_amount;
+        if full {
+            let owner_key = c.owner;
+            let id_bytes = c.cargo_id.to_le_bytes();
+            let bump = c.bump;
+            let seeds: &[&[u8]] = &[b"cargo", owner_key.as_ref(), &id_bytes, &[bump]];
+            token::thaw_account(CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                ThawAccount {
+                    account: ctx.accounts.owner_token_account.to_account_info(),
+                    mint: ctx.accounts.mint.to_account_info(),
+                    authority: ctx.accounts.cargo.to_account_info(),
+                },
+                &[seeds],
+            ))?;
+        }
         let cargo_key = ctx.accounts.cargo.key();
         let c = &mut ctx.accounts.cargo;
         let lender = c.lender;
-        c.lender = Pubkey::default();
-        c.loan_amount = 0;
+        c.loan_amount -= pay;
+        if full {
+            c.lender = Pubkey::default();
+        }
         recompute(c);
-        emit!(Repaid { cargo: cargo_key, lender });
+        emit!(Repaid {
+            cargo: cargo_key,
+            lender,
+            amount: pay,
+            remaining: c.loan_amount,
+        });
         Ok(())
     }
 
@@ -394,7 +437,7 @@ pub struct PledgeCargo<'info> {
     pub owner: Signer<'info>,
     pub lender: Signer<'info>,
 
-    #[account(mut, has_one = owner, has_one = mint)]
+    #[account(mut, has_one = owner, has_one = mint, has_one = loan_mint)]
     pub cargo: Account<'info, Cargo>,
 
     pub mint: Account<'info, Mint>,
@@ -406,25 +449,46 @@ pub struct PledgeCargo<'info> {
     )]
     pub owner_token_account: Account<'info, TokenAccount>,
 
+    /// 정산용 스테이블코인 (화물 등록 때 정한 것)
+    pub loan_mint: Account<'info, Mint>,
+
+    #[account(mut, token::mint = loan_mint, token::authority = lender)]
+    pub lender_settle: Account<'info, TokenAccount>,
+
+    #[account(mut, token::mint = loan_mint, token::authority = owner)]
+    pub owner_settle: Account<'info, TokenAccount>,
+
     pub token_program: Program<'info, Token>,
 }
 
 #[derive(Accounts)]
 pub struct RepayLoan<'info> {
-    pub lender: Signer<'info>,
+    pub owner: Signer<'info>,
 
-    #[account(mut, has_one = lender @ ColdError::NotLender, has_one = mint)]
+    #[account(mut, has_one = owner, has_one = mint, has_one = loan_mint)]
     pub cargo: Account<'info, Cargo>,
 
     pub mint: Account<'info, Mint>,
 
-    /// 소유자 토큰 계정 (cargo.owner 기준으로 검증)
     #[account(
         mut,
         associated_token::mint = mint,
-        associated_token::authority = cargo.owner,
+        associated_token::authority = owner,
     )]
     pub owner_token_account: Account<'info, TokenAccount>,
+
+    pub loan_mint: Account<'info, Mint>,
+
+    #[account(mut, token::mint = loan_mint, token::authority = owner)]
+    pub owner_settle: Account<'info, TokenAccount>,
+
+    /// 질권자(대출기관)의 스테이블코인 계정이어야 한다
+    #[account(
+        mut,
+        token::mint = loan_mint,
+        constraint = lender_settle.owner == cargo.lender @ ColdError::NotLender
+    )]
+    pub lender_settle: Account<'info, TokenAccount>,
 
     pub token_program: Program<'info, Token>,
 }
@@ -484,6 +548,8 @@ pub struct Cargo {
     pub psl_days: [u16; PSL_POINTS],
     /// 시연 배속 (1 = 실제)
     pub time_scale: u32,
+    /// 대출 정산용 스테이블코인 민트
+    pub loan_mint: Pubkey,
     /// 소진된 품질 수명 (10억 = 전부)
     pub life_used_ppb: u64,
 }
@@ -514,6 +580,8 @@ pub struct Pledged {
 pub struct Repaid {
     pub cargo: Pubkey,
     pub lender: Pubkey,
+    pub amount: u64,
+    pub remaining: u64,
 }
 
 #[event]
@@ -615,4 +683,8 @@ pub enum ColdError {
     NotLender,
     #[msg("저장 수명 값이 잘못됐습니다 (모두 0보다 크고, 차가울수록 길어야 함)")]
     InvalidPsl,
+    #[msg("질권이 설정되지 않은 화물입니다")]
+    NotPledged,
+    #[msg("상환 금액이 잘못됐습니다 (0보다 크고 대출 잔액 이하)")]
+    InvalidAmount,
 }

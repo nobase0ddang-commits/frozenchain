@@ -11,7 +11,24 @@
   --warn: #ffb547;
   --bad: #ff5d6c;
   --done: #8a9bb8;
+  --life: #c39bff;
 }
+.legend { display: flex; gap: 16px; padding: 4px 16px 10px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+.sw { display: inline-block; width: 18px; height: 3px; vertical-align: middle; margin-right: 4px; }
+.sw.temp { background: var(--accent); }
+.sw.life { background: repeating-linear-gradient(90deg, var(--life) 0 6px, transparent 6px 9px); }
+.fin { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+.fin-col { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.fin-col h3 { margin: 0 0 8px; font-size: 14px; }
+.events { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+.events li { padding: 6px 0; border-bottom: 1px solid var(--line); display: flex; gap: 6px; flex-wrap: wrap; align-items: baseline; }
+.events li:last-child { border-bottom: 0; }
+.right { margin-left: auto; }
+.tabs { display: flex; gap: 6px; margin-bottom: 12px; }
+.tabs button.on { border-color: var(--accent); color: var(--accent); }
+.portfolio { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px; overflow-x: auto; }
+.portfolio table { min-width: 640px; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin: 12px 0 16px; }
 * { box-sizing: border-box; }
 body {
   margin: 0;
