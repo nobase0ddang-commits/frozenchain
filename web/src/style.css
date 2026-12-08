@@ -347,3 +347,47 @@ tr.row-bad:hover td { background: #fde4e4; }
 .hero-alert .ha-note { font-size: 11px; opacity: .85; margin: 2px 0 6px; line-height: 1.35; }
 .stress tr.now-row td { background: #f1f5f9; }
 .portfolio .conc { margin: 8px 0 2px; padding: 8px 10px; border-left: 3px solid #f59e0b; background: #fffbeb; font-size: 13px; }
+
+/* 12/9 차분하게: 색은 상태를 알릴 때만, 면 색 빼고 숫자 색으로 */
+:root { --life: #6b7a90; }
+.flow.ok, .flow.warn, .flow.bad { background: var(--panel); border-color: var(--line); }
+.flow { background: var(--panel); }
+.stat { border-top: 1px solid var(--line); }
+.stat.ok, .stat.warn { border-top-color: var(--line); }
+.stat.bad { border-top: 3px solid var(--bad); background: var(--panel); }
+.card.s-bad { background: var(--panel); }
+.scenario .step.st-door:not(.on), .scenario .step.st-failure:not(.on) { border-color: var(--line); box-shadow: none; }
+.scenario .step.st-door:not(.on)::before, .scenario .step.st-failure:not(.on)::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
+.scenario .step.st-door:not(.on)::before { background: #f59e0b; }
+.scenario .step.st-failure:not(.on)::before { background: #ef4444; }
+.sw.ev { width: 3px !important; height: 12px; background: var(--warn); }
+details.model-note { margin: 10px 0 0; font-size: 13px; color: var(--muted); }
+details.model-note summary { cursor: pointer; font-weight: 600; color: var(--muted); list-style: none; }
+details.model-note summary::-webkit-details-marker { display: none; }
+details.model-note summary::before { content: "ⓘ "; }
+details.model-note ul { margin: 6px 0 0; padding-left: 18px; line-height: 1.6; }
+/* 모바일: 안내 띠 세로로, 탭 보조 글자 숨김 */
+@media (max-width: 700px) {
+  .topbar .tabs button small { display: none; }
+  .guide { flex-direction: column; align-items: stretch; gap: 10px; }
+  .guide ol { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; font-size: 13px; }
+  .guide li { align-items: flex-start; }
+  .guide li b { flex: none; }
+  .guide button { width: 100%; }
+}
+
+/* 12/9 차분하게 2차 (제미나이): 파랑은 주 버튼 하나만, 보조 뱃지는 회색 */
+.guide { border-left-color: var(--navy); border-color: var(--line); }
+.guide-t { color: var(--navy); }
+.guide li b { background: var(--navy); }
+.kind.live { color: var(--muted); background: #eef2f7; }
+.scenario.locked .scenario-label { background: var(--navy); }
+.frozen { color: var(--muted); }
+.flow .small { font-size: 12px; color: #8494a8; }
+.hero-fx { opacity: .7; }
+@media (max-width: 700px) { .net a.mono { display: none; } }
+
+/* 12/9 GPT: 정상일 땐 히어로를 남색 한 톤으로, 상태는 알약 색과 얇은 아랫선으로만. 주의·이탈은 색 면 유지(경보) */
+.hero { border-bottom-width: 4px; }
+.hero.h-ok .hero-id { background: transparent; }
+.hero.h-ok .hero-status { background: rgba(52, 211, 153, 0.16); border-color: rgba(52, 211, 153, 0.55); }

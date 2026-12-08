@@ -270,10 +270,10 @@ function Dashboard({ initialTab }) {
         <div className="guide">
           <b className="guide-t">60초 체험</b>
           <ol>
-            <li><b>1</b> 체험용 화물 선택 <small>정상 · 대출 실행된 상태</small></li>
-            <li><b>2</b> 「문 열림」·「냉동기 고장」 누르기</li>
-            <li><b>3</b> 대출한도 하락 → 추가담보 요구 확인</li>
-            <li><b>4</b> 「B캐피탈 중복 담보 시도」 → 이중담보 차단</li>
+            <li><b>1</b> 체험 화물 만들기</li>
+            <li><b>2</b> 「문 열림」·「냉동기 고장」</li>
+            <li><b>3</b> 한도 하락 · 추가담보 요구</li>
+            <li><b>4</b> 「B캐피탈 중복 담보」 차단</li>
           </ol>
           <button
             className="primary"
@@ -297,7 +297,7 @@ function Dashboard({ initialTab }) {
         <aside>
           <div className="aside-head">
             <h2>보관 화물 {cargos.length}</h2>
-            <button className="primary" onClick={() => setShowForm(true)}>
+            <button onClick={() => setShowForm(true)}>
               + 입고 등록
             </button>
           </div>
@@ -317,10 +317,10 @@ function Dashboard({ initialTab }) {
               </div>
               {c.pledged && (
                 <div className={`sim-tag ${c.marginCall ? "bad-text" : ""}`}>
-                  🔒 담보 설정{c.marginCall ? " · 보충 필요" : ""}
+                  담보 설정{c.marginCall ? " · 보충 필요" : ""}
                 </div>
               )}
-              {c.status > 0 && c.status < 3 && c.lastTempC != null && c.lastTempC <= c.maxTempC && <div className="sim-tag muted">과거 이탈 이력으로 판정 · 회복해도 유지</div>}
+              {c.status > 0 && c.status < 3 && c.lastTempC != null && c.lastTempC <= c.maxTempC && <div className="sim-tag muted">과거 이탈 이력 · 한도 복구 안 됨</div>}
               {isStale(c) && <div className="sim-tag warn-text">⏸ 측정 중단</div>}
             </button>
           ))}
@@ -508,7 +508,7 @@ function DetailView({ d, base, marks, info, wallets, busy, verify, act, onVerify
       {d.status !== 3 && d.timeScale === 1 && (
         <div className="scenario locked">
           <span className="scenario-label">실시간</span>
-          <span>실제 시간으로 측정 중인 샘플이라 시연 조작은 잠가 두었습니다 · 체험은 위 「새 체험 화물 만들기」 또는 체험용 화물에서</span>
+          <span>실제 시간 측정 샘플 · 시연은 체험용 화물에서</span>
           <span className="spacer" />
           <a className="btn-link" href={`#cert-${a}`}>담보확인서</a>
         </div>
@@ -562,12 +562,15 @@ function DetailView({ d, base, marks, info, wallets, busy, verify, act, onVerify
             tone={d.marginCall ? "bad" : ""}
           />
         </div>
-        <p className="model-note">
-          남은 수명 = 어종별 온도-보관기간 곡선(FAO·Torry 지방어 기준)으로 계산 · 기준 온도 초과 누적이 허용 시간을 넘거나 한계 온도에 닿으면 <b>담보인정 0%</b>
-          (가공·사료용 처분 회수가치는 있으나 정상 담보로 인정하지 않는 보수적 기준) · 주의 단계 50%는 측정되지 않는 손상(재결정 등)에 대한 안전마진 ·
-          감정가는 입고 시 고정 · 1 USDC = 1,400원 고정 환산 · 이자·만기·처분 절차는 미구현 ·{" "}
-          <b>해커톤 MVP 산정 모델이며 실제 적용 시 시세 연동(위판가)·품목별 검증·감정평가가 필요합니다</b>
-        </p>
+        <details className="model-note">
+          <summary>산정 기준 · 해커톤 MVP 모델</summary>
+          <ul>
+            <li>남은 수명: 어종별 온도-보관기간 곡선 (FAO·Torry 지방어)</li>
+            <li>담보인정 70% 정상 · 50% 주의 (측정 안 되는 손상 대비 안전마진) · 0% 이탈 (처분 회수가치는 별도)</li>
+            <li>감정가 입고 시 고정 · 1 USDC = 1,400원 고정 환산</li>
+            <li>이자·만기·처분 절차 미구현 · 실제 적용 시 위판가 연동·감정평가 필요</li>
+          </ul>
+        </details>
         {d.status !== 3 && (
           <div className="controls">
             {!d.pledged ? (
@@ -584,7 +587,7 @@ function DetailView({ d, base, marks, info, wallets, busy, verify, act, onVerify
               </>
             ) : (
               <>
-                <span className="frozen">🔒 담보 설정됨 · {d.lenderName}</span>
+                <span className="frozen">담보 설정됨 · {d.lenderName}</span>
                 <button disabled={!!busy} onClick={() => act("pledge2", () => post("pledge", { loanAmount: 500, lender: "B" }))}>
                   B캐피탈 중복 담보 시도
                 </button>
@@ -617,14 +620,23 @@ function DetailView({ d, base, marks, info, wallets, busy, verify, act, onVerify
             <ReferenceArea yAxisId="t" y1={d.criticalTempC} y2={60} fill="#d0281e" fillOpacity={0.08} ifOverflow="hidden" />
             <ReferenceLine yAxisId="t" y={d.maxTempC} stroke="var(--warn)" strokeDasharray="4 4" label={{ value: `기준 ${d.maxTempC}℃`, fill: "var(--warn)", fontSize: 11, position: "insideTopLeft" }} />
             <ReferenceLine yAxisId="t" y={d.criticalTempC} stroke="var(--bad)" strokeDasharray="4 4" label={{ value: `한계 ${d.criticalTempC}℃`, fill: "var(--bad)", fontSize: 11, position: "insideTopLeft" }} />
-            {(marks || []).map((m, i, all) => {
-              const x = markAt(m.ts);
-              if (all.slice(0, i).some((o) => markAt(o.ts) === x)) return null;
-              return x ? (
-                <ReferenceLine key={m.id} yAxisId="t" x={x} stroke={m.tone === "bad" ? "var(--bad)" : m.tone === "ok" ? "var(--ok)" : "var(--warn)"} strokeWidth={2}
-                  label={{ value: m.short || "", position: "insideTopRight", fill: "var(--text)", fontSize: 12, fontWeight: 700 }} />
-              ) : null;
-            })}
+            {(() => {
+              // 가까이 붙은 사건은 가장 심각한 것 하나만 (글자는 '방금 일어난 일'에)
+              const idx = (x) => chart.findIndex((r) => r.t === x);
+              const gap = Math.max(2, Math.round(chart.length * 0.04));
+              const rank = { bad: 2, warn: 1, ok: 0 };
+              const kept = [];
+              for (const m of marks || []) {
+                const x = markAt(m.ts);
+                if (!x) continue;
+                const near = kept.find((k) => Math.abs(idx(k.x) - idx(x)) <= gap);
+                if (!near) kept.push({ x, tone: m.tone, id: m.id });
+                else if ((rank[m.tone] ?? 1) > (rank[near.tone] ?? 1)) near.tone = m.tone;
+              }
+              return kept.map((k) => (
+                <ReferenceLine key={k.id} yAxisId="t" x={k.x} stroke={k.tone === "bad" ? "var(--bad)" : k.tone === "ok" ? "var(--ok)" : "var(--warn)"} strokeWidth={2} strokeOpacity={0.7} />
+              ));
+            })()}
             <Line yAxisId="t" type="monotone" dataKey="temp" stroke="var(--accent)" strokeWidth={3} dot={false} isAnimationActive={false} />
             <Line yAxisId="l" type="monotone" dataKey="life" stroke="var(--life)" strokeWidth={2} strokeDasharray="6 3" dot={false} isAnimationActive={false} connectNulls />
           </LineChart>
@@ -632,6 +644,7 @@ function DetailView({ d, base, marks, info, wallets, busy, verify, act, onVerify
         <div className="legend">
           <span><i className="sw temp" /> 품온 (℃)</span>
           <span><i className="sw life" /> 남은 품질 수명 (%)</span>
+          {marks && marks.length > 0 && <span><i className="sw ev" /> 사건 (문 열림·고장·대출)</span>}
         </div>
       </div>
 
