@@ -113,7 +113,7 @@ function Dashboard({ initialTab }) {
         .filter((c) => c.status !== 3)
         .sort((a, b) => (a.timeScale === 1 ? 0 : 1) - (b.timeScale === 1 ? 0 : 1) || b.createdTs - a.createdTs);
       setCargos(list);
-      setSelected((s) => s || list[0]?.address || null);
+      setSelected((s) => s || (list.find((c) => c.timeScale > 1 && c.status === 0 && c.pledged && !noData(c)) || list[0])?.address || null);
     } catch (e) {
       console.warn("목록 갱신 실패", e.message);
     }
@@ -123,6 +123,13 @@ function Dashboard({ initialTab }) {
     if (!selected) return;
     try {
       const nd = await api(`/api/cargos/${selected}`);
+      // 고른 화물이 출고되면 목록의 다른 화물로 옮김 (출고 화물은 목록에서 숨김)
+      if (nd.status === 3 && !location.hash.startsWith("#cert-")) {
+        setSelected(null);
+        setDetail(null);
+        loadList();
+        return;
+      }
       trackChanges(nd);
       setDetail(nd);
     } catch (e) {
@@ -258,6 +265,31 @@ function Dashboard({ initialTab }) {
         />
       )}
 
+      {tab === "cargo" && (
+        <div className="guide">
+          <b className="guide-t">60초 체험</b>
+          <ol>
+            <li><b>1</b> 체험용 화물 선택 <small>정상 · 대출 실행된 상태</small></li>
+            <li><b>2</b> 「문 열림」·「냉동기 고장」 누르기</li>
+            <li><b>3</b> 대출한도 하락 → 추가담보 요구 확인</li>
+            <li><b>4</b> 「B캐피탈 중복 담보 시도」 → 이중담보 차단</li>
+          </ol>
+          <button
+            className="primary"
+            disabled={!!busy}
+            onClick={() =>
+              act("demo", async () => {
+                const r = await api("/api/demo-cargo", { method: "POST" });
+                await loadList();
+                setSelected(r.address);
+              })
+            }
+          >
+            {busy === "demo" ? "만드는 중… (약 20초)" : "▶ 새 체험 화물 만들기"}
+          </button>
+        </div>
+      )}
+
       <main style={tab === "lender" ? { display: "none" } : undefined}>
         <aside>
           <div className="aside-head">
@@ -285,6 +317,7 @@ function Dashboard({ initialTab }) {
                   🔒 담보 설정{c.marginCall ? " · 보충 필요" : ""}
                 </div>
               )}
+              {c.status > 0 && c.status < 3 && c.lastTempC != null && c.lastTempC <= c.maxTempC && <div className="sim-tag muted">과거 이탈 이력으로 판정 · 회복해도 유지</div>}
               {isStale(c) && <div className="sim-tag warn-text">⏸ 측정 중단</div>}
             </button>
           ))}
@@ -416,7 +449,7 @@ function DetailView({ d, base, marks, info, wallets, busy, verify, act, onVerify
           )}
           {proof && (
             <div className={`proof ${proof.ok ? "" : "bad"}`} title="서버의 온도 원본과 블록체인 해시를 대조한 결과">
-              {proof.ok ? "✓ 온도 기록 무결성 확인" : "✕ 기록 대조 불일치"} · Solana {proof.chainCount.toLocaleString()}건
+              {proof.ok ? "✓ 온도 기록 무결성 확인" : "✕ 기록 대조 불일치"} · Solana {Math.max(proof.chainCount, d.readingCount).toLocaleString()}건
             </div>
           )}
           {stale && <div className="hero-stale">⏸ 측정 중단 · 평가 보류</div>}
@@ -465,7 +498,15 @@ function DetailView({ d, base, marks, info, wallets, busy, verify, act, onVerify
         </div>
       </div>
 
-      {d.status !== 3 && (
+      {d.status !== 3 && d.timeScale === 1 && (
+        <div className="scenario locked">
+          <span className="scenario-label">실시간</span>
+          <span>실제 시간으로 측정 중인 샘플이라 시연 조작은 잠가 두었습니다 · 체험은 위 「새 체험 화물 만들기」 또는 체험용 화물에서</span>
+          <span className="spacer" />
+          <a className="btn-link" href={`#cert-${a}`}>담보확인서</a>
+        </div>
+      )}
+      {d.status !== 3 && d.timeScale !== 1 && (
         <div className="scenario">
           <span className="scenario-label">시연</span>
           {["normal", "door", "failure"].map((m, i) => (
@@ -511,6 +552,10 @@ function DetailView({ d, base, marks, info, wallets, busy, verify, act, onVerify
             tone={d.marginCall ? "bad" : ""}
           />
         </div>
+        <p className="model-note">
+          남은 수명 = 어종별 온도-보관기간 곡선(FAO·Torry 지방어 기준)으로 계산 · 기준 온도 초과 누적이 허용 시간을 넘거나 한계 온도에 닿으면 담보인정 0% ·{" "}
+          <b>해커톤 MVP 산정 모델이며 실제 적용 시 품목별 검증과 감정평가가 필요합니다</b>
+        </p>
         {d.status !== 3 && (
           <div className="controls">
             {!d.pledged ? (
@@ -536,9 +581,11 @@ function DetailView({ d, base, marks, info, wallets, busy, verify, act, onVerify
                     담보 보충 · 일부 상환 {won(d.loanAmount - d.loanLimit, d.krwPerUsd)} <small>({usdc(d.loanAmount - d.loanLimit)})</small>
                   </button>
                 )}
-                <button disabled={!!busy} onClick={() => act("repay", () => post("repay"))}>
-                  전액 상환
-                </button>
+                {d.timeScale !== 1 && (
+                  <button disabled={!!busy} onClick={() => act("repay", () => post("repay"))}>
+                    전액 상환
+                  </button>
+                )}
               </>
             )}
           </div>
@@ -699,6 +746,16 @@ function Portfolio({ cargos, onOpen }) {
         <Stat label="현재 대출한도 합계" value={won(sum(rated, (c) => c.loanLimit))} sub={unrated ? `평가 전 ${unrated}건 제외` : usdc(sum(rated, (c) => c.loanLimit))} />
         <Stat label="담보 보충 필요" value={`${calls.length}건`} sub={calls.length ? `부족 ${won(sum(calls, (c) => c.loanAmount - c.loanLimit))}` : "없음"} tone={calls.length ? "bad" : "ok"} />
         <Stat label="평균 남은 품질 수명" value={avgLife == null ? "—" : `${avgLife.toFixed(1)}%`} />
+      </div>
+      <div className="elig">
+        <h3>담보 적격성 점검</h3>
+        <ul>
+          <li className="ok">✓ 토큰 이중담보 차단 <small>질권 설정 시 화물 토큰 동결 (온체인)</small></li>
+          <li className="ok">✓ 온도 기록 위변조 방지 <small>해시체인 · 원본 대조 (온체인)</small></li>
+          <li className="ok">✓ 품질 연동 한도 자동 재평가 <small>측정마다 담보가치 재계산 (온체인)</small></li>
+          <li className="ext">○ 실물 입고·보관 확인 <small>창고 검수·보관증 연동 필요 (오프체인)</small></li>
+          <li className="ext">○ 법적 담보권 설정 <small>양도담보·질권 계약 별도 (오프체인)</small></li>
+        </ul>
       </div>
       {loans.length === 0 ? (
         <p className="muted">대출한 화물 없음 · 화물 보기에서 대출 실행</p>

@@ -317,3 +317,22 @@ tr.row-bad:hover td { background: #fde4e4; }
 .ha-t { white-space: nowrap; }
 .scenario .step.on small { color: #fff; font-weight: 700; }
 .scenario-speed { font-size: 13px; color: var(--muted, #64748b); margin-left: 6px; white-space: nowrap; }
+
+/* 12/9 회의 반영: 체험 안내 · 샘플 잠금 · 모델 한계 · 담보 적격성 */
+.guide { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; background: #fff; border: 1px solid #c7dbff; border-left: 5px solid #2563eb; border-radius: 12px; padding: 10px 14px; margin-bottom: 14px; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04); }
+.guide-t { color: #1d4ed8; font-size: 15px; white-space: nowrap; }
+.guide ol { display: flex; flex-wrap: wrap; gap: 6px 16px; list-style: none; margin: 0; padding: 0; flex: 1; font-size: 14px; font-weight: 600; color: #0f172a; }
+.guide li { display: flex; align-items: center; gap: 6px; }
+.guide li b { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: #1d4ed8; color: #fff; font-size: 12px; }
+.guide li small { color: #64748b; font-weight: 500; }
+.scenario.locked { color: #334155; font-size: 14px; font-weight: 600; }
+.scenario.locked .scenario-label { background: #0f766e; }
+.model-note { margin: 10px 0 0; font-size: 12.5px; color: #64748b; line-height: 1.5; }
+.model-note b { color: #475569; font-weight: 600; }
+.elig { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px 16px; margin: 14px 0; }
+.elig h3 { margin: 0 0 8px; font-size: 15px; }
+.elig ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 6px 18px; }
+.elig li { font-size: 14px; font-weight: 700; }
+.elig li small { display: block; font-weight: 500; color: #64748b; font-size: 12.5px; }
+.elig li.ok { color: #047857; }
+.elig li.ext { color: #92400e; }

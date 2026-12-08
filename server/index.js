@@ -430,6 +430,8 @@ const TARGET = { normal: -20, door: -14, failure: 3 };
 const RATE = { normal: 0.6, door: 1.2, failure: 1.8 };
 function simTick() {
   for (const [cargo, s] of sims) {
+    s.n = (s.n || 0) + 1;
+    if (s.every && s.n % s.every) continue;
     const target = TARGET[s.mode];
     const diff = target - s.temp;
     const step = Math.sign(diff) * Math.min(Math.abs(diff), RATE[s.mode]);
@@ -570,6 +572,54 @@ app.post("/api/cargos", async (req, res, next) => {
   }
 });
 
+// 심사위원 체험용: 정상 상태 + 대출 실행된 시연 화물을 한 번에 만든다 (입고 → 첫 측정 → 한도의 80% 대출)
+// 체험 화물이 많아지면 가장 오래된 것부터 상환·출고해 목록을 깔끔하게 유지
+const DEMO_NAME = "냉동 고등어 (체험용)";
+let demoBusy = false;
+app.post("/api/demo-cargo", async (_req, res, next) => {
+  if (demoBusy) return res.status(429).json({ error: "체험 화물을 만드는 중입니다. 잠시 뒤 다시 눌러 주세요." });
+  demoBusy = true;
+  try {
+    const call = async (p, body) => {
+      const r = await fetch(`http://127.0.0.1:${PORT}${p}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || `요청 실패 ${r.status}`);
+      return j;
+    };
+    const olds = (await loadRegistered())
+      .filter((x) => x.account.status !== 3 && x.account.product === DEMO_NAME)
+      .sort((a, b) => Number(a.account.createdTs.toString()) - Number(b.account.createdTs.toString()));
+    for (const x of olds.slice(0, Math.max(0, olds.length - 2))) {
+      const addr = x.publicKey.toBase58();
+      sims.delete(addr);
+      if (!x.account.lender.equals(PublicKey.default)) await call(`/api/cargos/${addr}/repay`);
+      await call(`/api/cargos/${addr}/release`);
+    }
+    const r = await call("/api/cargos", {
+      product: DEMO_NAME,
+      warehouse: "감천항 2창고",
+      weightKg: 1000,
+      appraisedValue: 10000000,
+      maxTempC: -18,
+      criticalTempC: -12,
+      toleranceSecs: 45,
+      fishType: "fatty",
+      timeScale: 1800,
+    });
+    await recordReading(r.address, -20.0, "sim");
+    sims.set(r.address, { mode: "normal", temp: -20 });
+    clearCache();
+    const c = await fetchCargo(r.address);
+    await call(`/api/cargos/${r.address}/pledge`, { loanAmountMicro: Math.floor(c.loanLimitMicro * 0.8), lender: "A" });
+    clearCache();
+    res.json({ address: r.address });
+  } catch (e) {
+    next(e);
+  } finally {
+    demoBusy = false;
+  }
+});
+
 app.get("/api/cargos/:addr", async (req, res, next) => {
   try {
     const c = await fetchCargo(req.params.addr);
@@ -607,6 +657,10 @@ app.post("/api/readings", async (req, res, next) => {
 app.post("/api/cargos/:addr/sim", async (req, res) => {
   const { mode } = req.body || {};
   const addr = req.params.addr;
+  try {
+    const c = await fetchCargo(addr);
+    if (c.timeScale === 1 && mode !== "normal") return res.status(400).json({ error: "실시간 샘플은 시연 조작을 막아 두었습니다. 체험용 화물에서 눌러 주세요." });
+  } catch {}
   if (mode === "off") sims.delete(addr);
   else if (TARGET[mode] !== undefined) {
     const cur = sims.get(addr);
@@ -787,7 +841,7 @@ if (process.env.AUTO_SAMPLE_SIM !== "0") {
       // 실제 시간 샘플 + 기록이 이미 쌓인 담보 화물(시연용 이탈 샘플 등)은 계속 측정 → "측정 중단" 오표시 방지
       const a = x.account;
       if (a.status !== 3 && (a.timeScale === 1 || (a.readingCount > 0 && !a.lender.equals(PublicKey.default))))
-        sims.set(x.publicKey.toBase58(), { mode: "normal", temp: -20 });
+        sims.set(x.publicKey.toBase58(), { mode: "normal", temp: -20, every: a.timeScale === 1 ? 1 : 4 });
     }
     console.log(`샘플 시뮬레이터 ${sims.size}개 재시작`);
   } catch (e) {
