@@ -63,6 +63,9 @@ function pslDays(points, tempC) {
   return Math.exp(y[i] + ((y[i + 1] - y[i]) * (tempC - x[i])) / (x[i + 1] - x[i]));
 }
 
+// 아직 품온 기록이 하나도 없는 화물: 평가 전 (대출 불가)
+const noData = (c) => c && c.readingCount === 0 && c.status !== 3;
+const stName = (c) => (noData(c) ? "측정 대기" : c.statusName);
 const isStale = (c) => c && c.readingCount > 0 && c.status !== 3 && Date.now() / 1000 - c.lastTs > STALE_SECS;
 
 // 주소 해시: #lender, #cert-<화물주소>
@@ -213,14 +216,14 @@ function Dashboard({ initialTab }) {
             <button key={c.address} className={`card s-${STATUS_CLASS[c.status]} ${selected === c.address ? "sel" : ""}`} onClick={() => setSelected(c.address)}>
               <div className="card-top">
                 <strong>{c.product}</strong>
-                <span className={`badge ${STATUS_CLASS[c.status]}`}>{c.statusName}</span>
+                <span className={`badge ${noData(c) ? "done" : STATUS_CLASS[c.status]}`}>{stName(c)}</span>
               </div>
               <div className="card-mid muted">
                 {c.warehouse} · {c.weightKg.toLocaleString()}kg
               </div>
               <div className="card-bot">
                 <span className="temp">{c.lastTempC == null ? "—" : `${c.lastTempC.toFixed(1)}℃`}</span>
-                <span className="muted">대출한도 <b className={`card-lim ${STATUS_CLASS[c.status]}`}>{won(c.loanLimit, c.krwPerUsd)}</b></span>
+                <span className="muted">대출한도 <b className={`card-lim ${STATUS_CLASS[c.status]}`}>{noData(c) ? "평가 전" : won(c.loanLimit, c.krwPerUsd)}</b></span>
               </div>
               {c.pledged && (
                 <div className={`sim-tag ${c.marginCall ? "bad-text" : ""}`}>
@@ -291,7 +294,7 @@ function DetailView({ d, info, wallets, busy, verify, act, onVerify }) {
 
   return (
     <>
-      <div className={`hero h-${STATUS_CLASS[d.status]}`}>
+      <div className={`hero h-${noData(d) ? "done" : STATUS_CLASS[d.status]}`}>
         <div className="hero-id">
           <div className="hero-k">
             {d.warehouse} · {d.weightKg.toLocaleString()}kg
@@ -299,8 +302,8 @@ function DetailView({ d, info, wallets, busy, verify, act, onVerify }) {
           </div>
           <h2>{d.product}</h2>
           <div className="hero-status">
-            <span className="hero-icon">{["✓", "!", "✕", "■"][d.status]}</span>
-            {d.statusName}
+            <span className="hero-icon">{noData(d) ? "…" : ["✓", "!", "✕", "■"][d.status]}</span>
+            {stName(d)}
             <span className="hero-ltv">담보인정비율 {d.ltvBps / 100}%</span>
           </div>
           {statusReason(d) && <div className="hero-reason">{statusReason(d)}</div>}
@@ -316,8 +319,8 @@ function DetailView({ d, info, wallets, busy, verify, act, onVerify }) {
         </div>
         <div className="hero-money">
           <div className="hero-k">대출한도</div>
-          <Flash value={d.loanLimit} className="hero-big">{won(d.loanLimit, d.krwPerUsd)}</Flash>
-          <div className="hero-k">{usdc(d.loanLimit)} · {d.pledged ? `대출 잔액 ${won(d.loanAmount, d.krwPerUsd)} (${d.lenderName})` : "대출 없음"}</div>
+          <Flash value={d.loanLimit} className="hero-big">{noData(d) ? "평가 전" : won(d.loanLimit, d.krwPerUsd)}</Flash>
+          <div className="hero-k">{noData(d) ? "첫 품온 기록 뒤 평가" : usdc(d.loanLimit)} · {d.pledged ? `대출 잔액 ${won(d.loanAmount, d.krwPerUsd)} (${d.lenderName})` : "대출 없음"}</div>
           {d.pledged && (
             <div className="usage" title="대출 잔액 ÷ 대출한도">
               <div className="usage-bar"><i style={{ width: `${Math.min(100, d.loanLimit > 0 ? (d.loanAmount / d.loanLimit) * 100 : 100)}%` }} className={d.marginCall ? "over" : ""} /></div>
@@ -372,13 +375,17 @@ function DetailView({ d, info, wallets, busy, verify, act, onVerify }) {
         {d.status !== 3 && (
           <div className="controls">
             {!d.pledged ? (
+              <>
               <button
                 className="primary"
-                disabled={!!busy || d.loanLimit <= 0}
+                disabled={!!busy || d.loanLimit <= 0 || noData(d)}
+                title={noData(d) ? "첫 품온 기록 뒤 대출 가능" : undefined}
                 onClick={() => act("pledge", () => post("pledge", { loanAmountMicro: Math.floor(d.loanLimitMicro * 0.97) }))}
               >
                 대출 실행 · A저축은행 {won(d.loanLimit * 0.97, d.krwPerUsd)} <small>({usdc(d.loanLimit * 0.97)})</small>
               </button>
+              {noData(d) && <span className="muted">첫 품온 기록 뒤 대출 가능 · 위 '시연' 버튼으로 시작</span>}
+              </>
             ) : (
               <>
                 <span className="frozen">🔒 담보 설정됨 · {d.lenderName}</span>
@@ -423,7 +430,7 @@ function DetailView({ d, info, wallets, busy, verify, act, onVerify }) {
       </div>
 
       <details className="proof">
-        <summary>블록체인 증빙 보기 · 거래증명 {(d.events?.length || 0) + (d.readings?.length || 0)}건</summary>
+        <summary>블록체인 증빙 보기 · 거래증명 {((d.events?.length || 0) + (d.readingCount || 0)).toLocaleString()}건</summary>
         <div className="proof-body">
           <div className="verify">
             <button className="primary" disabled={!!busy} onClick={onVerify}>
@@ -565,11 +572,11 @@ function Portfolio({ cargos, onOpen }) {
                   <td>
                     {c.product} <span className="muted small">{c.warehouse}</span>
                   </td>
-                  <td className={["ok-text", "warn-text", "bad-text", ""][c.status]}>{c.statusName}{isStale(c) ? " · 측정 중단" : ""}</td>
+                  <td className={["ok-text", "warn-text", "bad-text", ""][c.status]}>{stName(c)}{isStale(c) ? " · 측정 중단" : ""}</td>
                   <td>{c.lastTempC == null ? "—" : `${c.lastTempC.toFixed(1)}℃`}</td>
                   <td>{(100 - c.lifeUsedPct).toFixed(1)}%</td>
                   <td>{won(c.loanAmount)}</td>
-                  <td>{won(c.loanLimit)}</td>
+                  <td>{noData(c) ? "평가 전" : won(c.loanLimit)}</td>
                   <td className={c.marginCall ? "bad-text" : "muted"}>{c.marginCall ? won(c.loanAmount - c.loanLimit) : "—"}</td>
                 </tr>
               ))}
@@ -631,7 +638,7 @@ function Certificate({ addr }) {
     ["화물", `${c.product} · ${c.weightKg.toLocaleString()}kg`],
     ["보관 창고", c.warehouse],
     ["입고 등록", ymdhm(c.createdTs)],
-    ["현재 상태", `${c.statusName}${isStale(c) ? " (측정 중단)" : ""}`],
+    ["현재 상태", `${stName(c)}${isStale(c) ? " (측정 중단)" : ""}`],
     ["현재 품온 / 최고 품온", c.lastTempC == null ? "—" : `${c.lastTempC.toFixed(1)}℃ / ${c.peakTempC.toFixed(1)}℃`],
     ["남은 품질 수명", `${c.remainingDays18}일 (-18℃ 기준, ${c.lifeUsedPct}% 소진)`],
     ["감정가", `${won(c.appraisedValue, c.krwPerUsd)} (${usdc(c.appraisedValue)})`],

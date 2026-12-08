@@ -60,6 +60,7 @@ button.danger { background: var(--bad); color: #fff; border-color: var(--bad); f
 button.danger:hover:not(:disabled) { color: #fff; border-color: var(--bad); filter: brightness(1.08); }
 button small { font-weight: 500; opacity: 0.85; }
 button.on { border-color: var(--accent); color: #fff; background: var(--accent); }
+button.on:hover:not(:disabled) { color: #fff; filter: brightness(1.07); }
 button:focus-visible { outline: 3px solid #8ec0ff; outline-offset: 2px; }
 
 /* ── 상단 바 ── */

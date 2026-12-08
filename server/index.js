@@ -74,17 +74,24 @@ provider.sendAndConfirm = async (tx, signers = [], _opts) => {
   tx.feePayer = operator.publicKey;
   tx.sign(operator, ...signers);
   const sig = await connection.sendRawTransaction(tx.serialize(), { maxRetries: 3 });
-  for (let i = 0; i < 45; i++) {
-    await sleep(1000);
-    const st = (await withRetry(() => connection.getSignatureStatuses([sig]))).value[0];
-    if (st?.err) {
-      const e = new Error(`거래 실패: ${JSON.stringify(st.err)}`);
-      e.logs = (await connection.getTransaction(sig, { maxSupportedTransactionVersion: 0 }).catch(() => null))?.meta?.logMessages;
-      throw e;
+  try {
+    for (let i = 0; i < 45; i++) {
+      await sleep(1000);
+      const st = (await withRetry(() => connection.getSignatureStatuses([sig]))).value[0];
+      if (st?.err) {
+        const e = new Error(`거래 실패: ${JSON.stringify(st.err)}`);
+        e.logs = (await connection.getTransaction(sig, { maxSupportedTransactionVersion: 0 }).catch(() => null))?.meta?.logMessages;
+        e.txFailed = true;
+        throw e;
+      }
+      if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) return sig;
     }
-    if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) return sig;
+    throw new Error("거래 확인 시간 초과");
+  } catch (e) {
+    // 확인 단계(429·시간 초과)에서 실패해도 거래는 이미 체인에 들어갔을 수 있으므로 서명을 함께 넘긴다
+    e.sig = sig;
+    throw e;
   }
-  throw new Error("거래 확인 시간 초과");
 };
 const idl = JSON.parse(fs.readFileSync(IDL_PATH, "utf8"));
 const program = new Program(idl, provider);
@@ -157,6 +164,23 @@ function readLog(cargo) {
     .split("\n")
     .filter(Boolean)
     .map((l) => JSON.parse(l));
+}
+// 파일 끝에서 최근 n건만 읽음 (화면용. 전체 원본은 수만 건이라 매번 읽으면 느림)
+function readLogTail(cargo, n = 150) {
+  const f = fileOf(cargo);
+  if (!fs.existsSync(f)) return [];
+  const size = fs.statSync(f).size;
+  const len = Math.min(size, n * 700);
+  const buf = Buffer.alloc(len);
+  const fd = fs.openSync(f, "r");
+  try {
+    fs.readSync(fd, buf, 0, len, size - len);
+  } finally {
+    fs.closeSync(fd);
+  }
+  const lines = buf.toString("utf8").split("\n").filter(Boolean);
+  if (len < size) lines.shift(); // 잘린 첫 줄 버림
+  return lines.slice(-n).map((l) => JSON.parse(l));
 }
 function appendLog(cargo, row) {
   fs.appendFileSync(fileOf(cargo), JSON.stringify(row) + "\n");
@@ -314,12 +338,33 @@ async function recordReading(cargo, tempC, sensorId = "sim") {
     const rawStr = JSON.stringify(raw);
     const dataHash = crypto.createHash("sha256").update(rawStr).digest();
 
-    const sig = await withRetry(() => program.methods
-      .recordTemperature(tempX10, new BN(ts), [...dataHash])
-      .accountsPartial({ oracle: operator.publicKey, cargo: new PublicKey(cargo) })
-      .rpc());
-
     const logHash = chainStep(Buffer.from(onchain.logHash), tempX10, ts, dataHash);
+    // 같은 기록을 다시 보내도 체인이 막는다(ts 는 반드시 증가). 실패처럼 보여도 체인에 들어갔으면
+    // 원본을 꼭 저장해야 해시 체인이 끊기지 않는다 → 실패 시 체인 상태를 다시 읽어 확인
+    let sig;
+    for (let i = 0; ; i++) {
+      try {
+        sig = await program.methods
+          .recordTemperature(tempX10, new BN(ts), [...dataHash])
+          .accountsPartial({ oracle: operator.publicKey, cargo: new PublicKey(cargo) })
+          .rpc();
+        break;
+      } catch (e) {
+        const now = await withRetry(() => program.account.cargo.fetch(new PublicKey(cargo)), 6).catch(() => null);
+        if (now && Buffer.from(now.logHash).equals(logHash)) {
+          sig = e.sig || "확인 지연";
+          console.warn(`[rec] ${cargo.slice(0, 6)} 확인 단계 오류였지만 체인 반영됨 → 원본 저장`);
+          break;
+        }
+        const changed = now && now.readingCount !== onchain.readingCount;
+        if (!changed && i < 3 && !e.txFailed && /429|Too Many|rate limit|blockhash|시간 초과/i.test(String(e?.message || e))) {
+          await sleep(1500 * (i + 1));
+          continue;
+        }
+        throw e;
+      }
+    }
+
     // 체인과 같은 계산으로 이 기록 뒤의 소진 수명(%)을 함께 저장 (그래프용)
     let usedPpb = Number(onchain.lifeUsedPpb.toString());
     if (onchain.readingCount > 0) {
@@ -468,7 +513,7 @@ app.get("/api/cargos/:addr", async (req, res, next) => {
     res.json({
       ...c,
       sim: sims.get(req.params.addr)?.mode || null,
-      readings: readLog(req.params.addr),
+      readings: readLogTail(req.params.addr),
       events: events[req.params.addr] || [],
     });
   } catch (e) {
@@ -513,6 +558,7 @@ app.post("/api/cargos/:addr/pledge", async (req, res, next) => {
   try {
     const cargo = new PublicKey(req.params.addr);
     const a = await program.account.cargo.fetch(cargo);
+    if (a.readingCount === 0 && a.lender.equals(PublicKey.default)) return res.status(400).json({ error: "아직 품온 기록이 없어 담보 평가 전입니다. 첫 기록 뒤 대출할 수 있습니다." });
     const lid = req.body?.lender === "B" ? "B" : "A";
     const lender = ensureLender(lid);
     const micro = req.body?.loanAmountMicro != null ? Number(req.body.loanAmountMicro) : toMicro(req.body?.loanAmount || 0);
@@ -662,7 +708,10 @@ if (registry.size === 0) {
 if (process.env.AUTO_SAMPLE_SIM !== "0") {
   try {
     for (const x of await loadRegistered()) {
-      if (x.account.status !== 3 && x.account.timeScale === 1) sims.set(x.publicKey.toBase58(), { mode: "normal", temp: -20 });
+      // 실제 시간 샘플 + 기록이 이미 쌓인 담보 화물(시연용 이탈 샘플 등)은 계속 측정 → "측정 중단" 오표시 방지
+      const a = x.account;
+      if (a.status !== 3 && (a.timeScale === 1 || (a.readingCount > 0 && !a.lender.equals(PublicKey.default))))
+        sims.set(x.publicKey.toBase58(), { mode: "normal", temp: -20 });
     }
     console.log(`샘플 시뮬레이터 ${sims.size}개 재시작`);
   } catch (e) {
