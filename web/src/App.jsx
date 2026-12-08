@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   LineChart,
   Line,
@@ -28,6 +28,10 @@ const won = (n, rate = 1400) => {
 const usdc = (n) => (n == null ? "" : `${Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDC`);
 const krw = (n, rate) => (n == null || !rate ? "" : `≈ ${Math.round((n * rate) / 10000).toLocaleString("ko-KR")}만원`);
 const short = (s) => (s ? s.slice(0, 4) + "…" + s.slice(-4) : "");
+const clock = (ts) => {
+  const t = new Date(ts * 1000);
+  return [t.getHours(), t.getMinutes(), t.getSeconds()].map((v) => String(v).padStart(2, "0")).join(":");
+};
 const hhmmss = (ts) => new Date(ts * 1000).toLocaleTimeString("ko-KR", { hour12: false });
 const ymdhm = (ts) => new Date(ts * 1000).toLocaleString("ko-KR", { hour12: false });
 const STALE_SECS = 90; // 이 시간 넘게 측정이 없으면 "측정 중단"
@@ -96,6 +100,11 @@ function Dashboard({ initialTab }) {
   const [err, setErr] = useState("");
   const [tab, setTab] = useState(initialTab);
   const [wallets, setWallets] = useState(null);
+  // 화면에서 일어난 변화 기록 (방금 일어난 일) + 시연 시작 시점 대출한도(변화량 표시용)
+  const [feed, setFeed] = useState([]);
+  const [toast, setToast] = useState(null);
+  const prevRef = useRef({});
+  const baseRef = useRef({});
 
   const loadList = useCallback(async () => {
     try {
@@ -113,7 +122,9 @@ function Dashboard({ initialTab }) {
   const loadDetail = useCallback(async () => {
     if (!selected) return;
     try {
-      setDetail(await api(`/api/cargos/${selected}`));
+      const nd = await api(`/api/cargos/${selected}`);
+      trackChanges(nd);
+      setDetail(nd);
     } catch (e) {
       console.warn("상세 갱신 실패", e.message);
     }
@@ -139,6 +150,50 @@ function Dashboard({ initialTab }) {
     const t = setInterval(load, 10000);
     return () => clearInterval(t);
   }, []);
+
+  // 직전 상태와 비교해 의미 있는 변화만 사건으로 남긴다
+  function trackChanges(n) {
+    const p = prevRef.current[n.address];
+    prevRef.current[n.address] = n;
+    if (!baseRef.current[n.address]) baseRef.current[n.address] = { limit: n.loanLimit, collateral: n.collateralValue, label: "처음 열었을 때" };
+    if (!p || noData(n)) return;
+    const r = n.krwPerUsd;
+    const out = [];
+    if (p.sim !== n.sim && n.sim) {
+      baseRef.current[n.address] = { limit: n.loanLimit, collateral: n.collateralValue, label: `'${SIM_NAME[n.sim]}' 시작` };
+      out.push({ tone: "info", text: `시연: ${SIM_NAME[n.sim]} 시작`, short: SIM_NAME[n.sim] });
+    }
+    if (p.status !== n.status && n.status !== 3)
+      out.push({
+        tone: STATUS_CLASS[n.status],
+        text: `상태 ${p.statusName} → ${n.statusName} · 담보인정비율 ${p.ltvBps / 100}% → ${n.ltvBps / 100}%`,
+        short: `${n.statusName} 판정`,
+      });
+    if (!p.marginCall && n.marginCall) out.push({ tone: "bad", text: `추가담보 요구 발생 · 부족 ${won(n.loanAmount - n.loanLimit, r)}`, short: "추가담보 요구" });
+    if (p.marginCall && !n.marginCall && n.pledged) out.push({ tone: "ok", text: "담보 보충 완료 · 한도 이내로 회복", short: "보충 완료" });
+    if (!p.pledged && n.pledged) out.push({ tone: "ok", text: `대출 실행 ${won(n.loanAmount, r)} · 화물 토큰 동결` });
+    if (p.pledged && !n.pledged) out.push({ tone: "ok", text: "전액 상환 · 동결 해제" });
+    const last = prevRef.current[`lim:${n.address}`] ?? p.loanLimit;
+    if (Math.abs(n.loanLimit - last) * r >= 500000) {
+      prevRef.current[`lim:${n.address}`] = n.loanLimit;
+      out.push({
+        tone: n.loanLimit < last ? "warn" : "ok",
+        text: `대출한도 ${won(last, r)} → ${won(n.loanLimit, r)} (${n.loanLimit < last ? "▼" : "▲"}${won(Math.abs(n.loanLimit - last), r)})`,
+        short: `한도 ${n.loanLimit < last ? "▼" : "▲"}${won(Math.abs(n.loanLimit - last), r)}`,
+        noMark: true,
+      });
+    } else if (prevRef.current[`lim:${n.address}`] == null) prevRef.current[`lim:${n.address}`] = p.loanLimit;
+    if (!out.length) return;
+    const now = Date.now();
+    const items = out.map((e, i) => ({ ...e, id: `${now}-${i}`, at: now, addr: n.address, ts: n.lastTs, product: n.product, tag: cargoTag(n) }));
+    setFeed((f) => [...items.reverse(), ...f].slice(0, 30));
+    setToast(items[0]);
+  }
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 5000);
+    return () => clearTimeout(t);
+  }, [toast]);
 
   const act = async (label, fn) => {
     setBusy(label);
@@ -215,11 +270,11 @@ function Dashboard({ initialTab }) {
           {cargos.map((c) => (
             <button key={c.address} className={`card s-${STATUS_CLASS[c.status]} ${selected === c.address ? "sel" : ""}`} onClick={() => setSelected(c.address)}>
               <div className="card-top">
-                <strong>{c.product}</strong>
+                <strong>{c.product} <span className="code">{cargoCode(c)}</span></strong>
                 <span className={`badge ${noData(c) ? "done" : STATUS_CLASS[c.status]}`}>{stName(c)}</span>
               </div>
               <div className="card-mid muted">
-                {c.warehouse} · {c.weightKg.toLocaleString()}kg
+                <span className={`kind ${c.timeScale === 1 ? "live" : ""}`}>{cargoTag(c)}</span> {c.warehouse} · {c.weightKg.toLocaleString()}kg
               </div>
               <div className="card-bot">
                 <span className="temp">{c.lastTempC == null ? "—" : `${c.lastTempC.toFixed(1)}℃`}</span>
@@ -233,6 +288,7 @@ function Dashboard({ initialTab }) {
               {isStale(c) && <div className="sim-tag warn-text">⏸ 측정 중단</div>}
             </button>
           ))}
+          <Feed items={feed} />
         </aside>
 
         <section className="detail">
@@ -241,6 +297,8 @@ function Dashboard({ initialTab }) {
           ) : (
             <DetailView
               d={detail}
+              base={baseRef.current[detail.address]}
+              marks={feed.filter((e) => e.addr === detail.address && !e.noMark).slice(0, 4)}
               info={info}
               wallets={wallets}
               busy={busy}
@@ -251,6 +309,13 @@ function Dashboard({ initialTab }) {
           )}
         </section>
       </main>
+
+      {toast && (
+        <div className={`toast t-${toast.tone}`} role="status" aria-live="polite">
+          <b>방금</b> {toast.text}
+          <small>{toast.product} {toast.tag}</small>
+        </div>
+      )}
 
       {showForm && (
         <RegisterForm
@@ -271,6 +336,31 @@ function Dashboard({ initialTab }) {
 }
 
 const SIM_NAME = { normal: "정상 보관", door: "문 열림", failure: "냉동기 고장" };
+const SIM_HINT = { normal: "-20℃ 유지", door: "-14℃까지 상승", failure: "영상까지 상승" };
+// 화물 구분용 짧은 번호와 종류 (이름이 같아도 구분되게)
+const cargoCode = (c) => `FC-${String(c.cargoId ?? "").slice(-4).padStart(4, "0")}`;
+const cargoTag = (c) => (c.timeScale === 1 ? "실시간 샘플" : "시연용 · 배속");
+
+// 방금 일어난 일 (화면에서 감지한 변화)
+function Feed({ items }) {
+  return (
+    <div className="feed">
+      <h3>방금 일어난 일</h3>
+      {items.length === 0 ? (
+        <p className="muted small">시연 버튼을 누르면 상태·대출한도 변화가 여기에 쌓입니다.</p>
+      ) : (
+        <ul>
+          {items.slice(0, 8).map((e) => (
+            <li key={e.id} className={`f-${e.tone}`}>
+              <span className="mono muted">{clock(e.at / 1000)}</span>
+              <span>{e.text}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
 
 // 상태 판정 사유 (현재 온도와 과거 이력을 구분해 보여줌)
 function statusReason(d) {
@@ -283,14 +373,27 @@ function statusReason(d) {
 }
 
 // ───────── 화물 상세 ─────────
-function DetailView({ d, info, wallets, busy, verify, act, onVerify }) {
+function DetailView({ d, base, marks, info, wallets, busy, verify, act, onVerify }) {
   const a = d.address;
   const post = (path, body) => api(`/api/cargos/${a}/${path}`, { method: "POST", body });
   const chart = useMemo(
-    () => (d.readings || []).slice(-120).map((r) => ({ t: hhmmss(r.ts), temp: r.tempX10 / 10, life: r.lifeLeftPct ?? null })),
+    () => (d.readings || []).slice(-120).map((r) => ({ t: clock(r.ts), temp: r.tempX10 / 10, life: r.lifeLeftPct ?? null })),
     [d]
   );
   const stale = isStale(d);
+  const byHistory = d.status > 0 && d.status < 3 && d.lastTempC != null && d.peakTempC != null && d.lastTempC <= d.maxTempC;
+  // 비교 기준: 이번 화면에서 본 첫 값, 없으면 '정상 판정(담보인정 70%)이었을 때'의 한도
+  const ref = base || (d.status > 0 && d.status < 3 && !noData(d) ? { limit: (d.collateralValue * 7000) / 10000, label: "정상 판정 시" } : null);
+  const [proof, setProof] = useState(null);
+  useEffect(() => {
+    setProof(null);
+    if (d.readingCount > 0) api(`/api/cargos/${a}/verify`).then(setProof).catch(() => {});
+  }, [a]);
+  // 차트 위 사건 표시: 사건이 난 시각에 가장 가까운 측정점
+  const markAt = (ts) => {
+    const r = (d.readings || []).slice(-120).find((x) => x.ts >= ts);
+    return r ? clock(r.ts) : null;
+  };
 
   return (
     <>
@@ -298,36 +401,67 @@ function DetailView({ d, info, wallets, busy, verify, act, onVerify }) {
         <div className="hero-id">
           <div className="hero-k">
             {d.warehouse} · {d.weightKg.toLocaleString()}kg
-            {d.timeScale > 1 && ` · 시연 배속 1초 = ${fmtScale(d.timeScale)}`}
           </div>
-          <h2>{d.product}</h2>
+          <h2>{d.product} <span className="code light">{cargoCode(d)}</span></h2>
           <div className="hero-status">
             <span className="hero-icon">{noData(d) ? "…" : ["✓", "!", "✕", "■"][d.status]}</span>
             {stName(d)}
             <span className="hero-ltv">담보인정비율 {d.ltvBps / 100}%</span>
           </div>
           {statusReason(d) && <div className="hero-reason">{statusReason(d)}</div>}
+          {d.status > 0 && d.status < 3 && !noData(d) && (
+            <div className="hero-chain">
+              온도 이탈 <i>→</i> 담보인정 {d.ltvBps / 100}% <i>→</i> <b>대출한도 {won(d.loanLimit, d.krwPerUsd)}</b>
+            </div>
+          )}
+          {proof && (
+            <div className={`proof ${proof.ok ? "" : "bad"}`} title="서버의 온도 원본과 블록체인 해시를 대조한 결과">
+              {proof.ok ? "✓ 온도 기록 무결성 확인" : "✕ 기록 대조 불일치"} · Solana {proof.chainCount.toLocaleString()}건
+            </div>
+          )}
           {stale && <div className="hero-stale">⏸ 측정 중단 · 평가 보류</div>}
         </div>
         <div className="hero-temp">
-          <div className="hero-k">현재 품온</div>
-          <Flash value={d.lastTempC} className="hero-big">{d.lastTempC == null ? "—" : `${d.lastTempC.toFixed(1)}℃`}</Flash>
-          <div className="hero-k">기준 {d.maxTempC}℃ · 한계 {d.criticalTempC}℃</div>
-          {d.status > 0 && d.status < 3 && d.lastTempC != null && d.lastTempC <= d.maxTempC && (
-            <div className="hero-note">지금은 기준 이내 · 과거 이력으로 판정</div>
+          {byHistory ? (
+            <>
+              <div className="hero-k">판정 근거 · 입고 후 최고 품온</div>
+              <div className="hero-big hot">{d.peakTempC.toFixed(1)}℃</div>
+              <div className="hero-k">기준 {d.maxTempC}℃ · 한계 {d.criticalTempC}℃</div>
+              <div className="hero-note">현재 {d.lastTempC.toFixed(1)}℃ · 회복했지만 손상 이력은 남음</div>
+            </>
+          ) : (
+            <>
+              <div className="hero-k">현재 품온</div>
+              <Flash value={d.lastTempC} className="hero-big">{d.lastTempC == null ? "—" : `${d.lastTempC.toFixed(1)}℃`}</Flash>
+              <div className="hero-k">기준 {d.maxTempC}℃ · 한계 {d.criticalTempC}℃</div>
+            </>
           )}
         </div>
         <div className="hero-money">
           <div className="hero-k">대출한도</div>
-          <Flash value={d.loanLimit} className="hero-big">{noData(d) ? "평가 전" : won(d.loanLimit, d.krwPerUsd)}</Flash>
-          <div className="hero-k">{noData(d) ? "첫 품온 기록 뒤 평가" : usdc(d.loanLimit)} · {d.pledged ? `대출 잔액 ${won(d.loanAmount, d.krwPerUsd)} (${d.lenderName})` : "대출 없음"}</div>
+          <Flash value={d.loanLimit} className="hero-big xl">{noData(d) ? "평가 전" : won(d.loanLimit, d.krwPerUsd)}</Flash>
+          {ref && !noData(d) && Math.abs(d.loanLimit - ref.limit) * d.krwPerUsd >= 10000 && (
+            <div className={`delta ${d.loanLimit < ref.limit ? "down" : "up"}`}>
+              {d.loanLimit < ref.limit ? "▼" : "▲"} {won(Math.abs(d.loanLimit - ref.limit), d.krwPerUsd)} <small>{ref.label} {won(ref.limit, d.krwPerUsd)} 대비</small>
+            </div>
+          )}
+          <div className="hero-k">{d.pledged ? `대출 잔액 ${won(d.loanAmount, d.krwPerUsd)} · ${d.lenderName}` : noData(d) ? "첫 품온 기록 뒤 평가" : "대출 없음"}</div>
+          {!noData(d) && <div className="hero-fx">{usdc(d.loanLimit)} · 1 USDC = {d.krwPerUsd.toLocaleString()}원 환산</div>}
           {d.pledged && (
             <div className="usage" title="대출 잔액 ÷ 대출한도">
               <div className="usage-bar"><i style={{ width: `${Math.min(100, d.loanLimit > 0 ? (d.loanAmount / d.loanLimit) * 100 : 100)}%` }} className={d.marginCall ? "over" : ""} /></div>
               <span>{d.loanLimit > 0 ? `한도 사용 ${Math.round((d.loanAmount / d.loanLimit) * 100)}%` : `한도 초과 ${won(d.loanAmount - d.loanLimit, d.krwPerUsd)}`}</span>
             </div>
           )}
-          {d.marginCall && <div className="hero-alert">⚠ 담보 부족 {won(d.loanAmount - d.loanLimit, d.krwPerUsd)} · 보충 또는 일부 상환 필요</div>}
+          {d.marginCall && (
+            <div className="hero-alert">
+              <div className="ha-t">추가담보 요구액</div>
+              <div className="ha-v">{won(d.loanAmount - d.loanLimit, d.krwPerUsd)}</div>
+              <button className="danger" title="담보를 더 넣는 대신 초과한 만큼 대출을 갚아 해소" disabled={!!busy} onClick={() => act("topup", () => post("repay", { amountMicro: d.loanAmountMicro - d.loanLimitMicro }))}>
+                초과분 상환으로 해소
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -335,13 +469,18 @@ function DetailView({ d, info, wallets, busy, verify, act, onVerify }) {
         <div className="scenario">
           <span className="scenario-label">시연</span>
           {["normal", "door", "failure"].map((m, i) => (
-            <button key={m} className={d.sim === m ? "on" : ""} disabled={!!busy} onClick={() => act(m, () => post("sim", { mode: m }))}>
-              {i + 1}. {SIM_NAME[m]}
-            </button>
+            <Fragment key={m}>
+              {i > 0 && <span className="step-arrow" aria-hidden>›</span>}
+              <button className={`step ${d.sim === m ? "on" : ""}`} disabled={!!busy} onClick={() => act(m, () => post("sim", { mode: m }))}>
+                <b>{i + 1}</b> {SIM_NAME[m]}
+                <small>{d.sim === m ? "● 진행 중" : SIM_HINT[m]}</small>
+              </button>
+            </Fragment>
           ))}
           <button disabled={!!busy || !d.sim} onClick={() => act("off", () => post("sim", { mode: "off" }))}>
             ■ 정지
           </button>
+          {d.timeScale > 1 && <span className="scenario-speed">배속 1초 = {fmtScale(d.timeScale)}</span>}
           <span className="spacer" />
           <a className="btn-link" href={`#cert-${a}`}>
             담보확인서
@@ -350,7 +489,7 @@ function DetailView({ d, info, wallets, busy, verify, act, onVerify }) {
       )}
 
       <div className="stats">
-        <Stat label="최고 품온" value={d.peakTempC == null ? "—" : `${d.peakTempC.toFixed(1)}℃`} sub="입고 이후 최고값" />
+        <Stat label="입고 후 최고 품온" value={d.peakTempC == null ? "—" : `${d.peakTempC.toFixed(1)}℃`} sub="입고 이후 최고값" />
         <Stat label="남은 품질 수명" value={`${d.remainingDays18}일`} sub={`-18℃ 기준 · ${d.lifeUsedPct}% 소진`} tone={d.lifeUsedPct >= 100 ? "bad" : d.lifeUsedPct >= 30 ? "warn" : ""} />
         <Stat label="품질 저하 속도" value={d.lastTempC == null ? "—" : `${d.speedVs18}배`} sub="-18℃ 대비" tone={d.speedVs18 > 1.05 ? "warn" : ""} />
         <Stat label="기준 초과 누적" value={`${d.excursionSecs}초`} sub={`허용 ${d.toleranceSecs}초`} />
@@ -361,9 +500,9 @@ function DetailView({ d, info, wallets, busy, verify, act, onVerify }) {
         <div className="loan-flow">
           <Flow label="감정가" value={won(d.appraisedValue, d.krwPerUsd)} sub={usdc(d.appraisedValue)} />
           <span className="op">× 남은 수명 {d.qualityBps / 100}%</span>
-          <Flow label="담보가치" value={won(d.collateralValue, d.krwPerUsd)} sub={usdc(d.collateralValue)} tone={STATUS_CLASS[d.status]} />
+          <Flow label="담보가치" value={won(d.collateralValue, d.krwPerUsd)} sub={usdc(d.collateralValue)} was={base && Math.abs(base.collateral - d.collateralValue) * d.krwPerUsd >= 10000 ? won(base.collateral, d.krwPerUsd) : null} tone={STATUS_CLASS[d.status]} />
           <span className="op">× 담보인정비율 {d.ltvBps / 100}%</span>
-          <Flow label="대출한도" value={won(d.loanLimit, d.krwPerUsd)} sub={usdc(d.loanLimit)} tone={STATUS_CLASS[d.status]} />
+          <Flow label="대출한도" value={won(d.loanLimit, d.krwPerUsd)} sub={usdc(d.loanLimit)} was={base && Math.abs(base.limit - d.loanLimit) * d.krwPerUsd >= 10000 ? won(base.limit, d.krwPerUsd) : null} tone={STATUS_CLASS[d.status]} />
           <span className="op">vs</span>
           <Flow
             label={d.pledged ? "대출 잔액" : "대출 없음"}
@@ -380,9 +519,9 @@ function DetailView({ d, info, wallets, busy, verify, act, onVerify }) {
                 className="primary"
                 disabled={!!busy || d.loanLimit <= 0 || noData(d)}
                 title={noData(d) ? "첫 품온 기록 뒤 대출 가능" : undefined}
-                onClick={() => act("pledge", () => post("pledge", { loanAmountMicro: Math.floor(d.loanLimitMicro * 0.97) }))}
+                onClick={() => act("pledge", () => post("pledge", { loanAmountMicro: Math.floor(d.loanLimitMicro * 0.8) }))}
               >
-                대출 실행 · A저축은행 {won(d.loanLimit * 0.97, d.krwPerUsd)} <small>({usdc(d.loanLimit * 0.97)})</small>
+                대출 실행 · A저축은행 {won(d.loanLimit * 0.8, d.krwPerUsd)} <small>(한도의 80%)</small>
               </button>
               {noData(d) && <span className="muted">첫 품온 기록 뒤 대출 가능 · 위 '시연' 버튼으로 시작</span>}
               </>
@@ -393,7 +532,7 @@ function DetailView({ d, info, wallets, busy, verify, act, onVerify }) {
                   B캐피탈 중복 담보 시도
                 </button>
                 {d.marginCall && (
-                  <button className="danger" disabled={!!busy} onClick={() => act("topup", () => post("repay", { amountMicro: d.loanAmountMicro - d.loanLimitMicro }))}>
+                  <button disabled={!!busy} onClick={() => act("topup", () => post("repay", { amountMicro: d.loanAmountMicro - d.loanLimitMicro }))}>
                     담보 보충 · 일부 상환 {won(d.loanAmount - d.loanLimit, d.krwPerUsd)} <small>({usdc(d.loanAmount - d.loanLimit)})</small>
                   </button>
                 )}
@@ -411,7 +550,7 @@ function DetailView({ d, info, wallets, busy, verify, act, onVerify }) {
         <ResponsiveContainer width="100%" height={260}>
           <LineChart data={chart} margin={{ top: 10, right: 0, bottom: 0, left: -10 }}>
             <CartesianGrid stroke="var(--grid)" vertical={false} />
-            <XAxis dataKey="t" tick={{ fontSize: 11, fill: "var(--muted)" }} minTickGap={40} />
+            <XAxis dataKey="t" tick={{ fontSize: 12, fill: "var(--muted)" }} minTickGap={50} tickFormatter={(v) => (d.timeScale > 1 ? String(v) : String(v).slice(0, 5))} />
             <YAxis yAxisId="t" domain={[(min) => Math.floor(Math.min(min, -22)), (max) => Math.ceil(Math.max(max, d.criticalTempC + 2))]} tick={{ fontSize: 11, fill: "var(--muted)" }} unit="℃" />
             <YAxis yAxisId="l" orientation="right" domain={[0, 100]} tick={{ fontSize: 11, fill: "var(--life)" }} unit="%" width={44} />
             <Tooltip formatter={(v, name) => (name === "life" ? [`${v}%`, "남은 품질 수명"] : [`${v}℃`, "품온"])} />
@@ -419,6 +558,14 @@ function DetailView({ d, info, wallets, busy, verify, act, onVerify }) {
             <ReferenceArea yAxisId="t" y1={d.criticalTempC} y2={60} fill="#d0281e" fillOpacity={0.08} ifOverflow="hidden" />
             <ReferenceLine yAxisId="t" y={d.maxTempC} stroke="var(--warn)" strokeDasharray="4 4" label={{ value: `기준 ${d.maxTempC}℃`, fill: "var(--warn)", fontSize: 11, position: "insideTopLeft" }} />
             <ReferenceLine yAxisId="t" y={d.criticalTempC} stroke="var(--bad)" strokeDasharray="4 4" label={{ value: `한계 ${d.criticalTempC}℃`, fill: "var(--bad)", fontSize: 11, position: "insideTopLeft" }} />
+            {(marks || []).map((m, i, all) => {
+              const x = markAt(m.ts);
+              if (all.slice(0, i).some((o) => markAt(o.ts) === x)) return null;
+              return x ? (
+                <ReferenceLine key={m.id} yAxisId="t" x={x} stroke={m.tone === "bad" ? "var(--bad)" : m.tone === "ok" ? "var(--ok)" : "var(--warn)"} strokeWidth={2}
+                  label={{ value: m.short || "", position: "insideTopRight", fill: "var(--text)", fontSize: 12, fontWeight: 700 }} />
+              ) : null;
+            })}
             <Line yAxisId="t" type="monotone" dataKey="temp" stroke="var(--accent)" strokeWidth={3} dot={false} isAnimationActive={false} />
             <Line yAxisId="l" type="monotone" dataKey="life" stroke="var(--life)" strokeWidth={2} strokeDasharray="6 3" dot={false} isAnimationActive={false} connectNulls />
           </LineChart>
@@ -700,10 +847,11 @@ function Flash({ value, className, children }) {
   );
 }
 
-function Flow({ label, value, tone, sub }) {
+function Flow({ label, value, tone, sub, was }) {
   return (
     <div className={`flow ${tone || ""}`}>
       <div className="muted small">{label}</div>
+      {was && <div className="flow-was">{was}</div>}
       <div className="flow-v">{value}</div>
       {sub && <div className="muted small">{sub}</div>}
     </div>
