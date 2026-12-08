@@ -391,3 +391,8 @@ details.model-note ul { margin: 6px 0 0; padding-left: 18px; line-height: 1.6; }
 .hero { border-bottom-width: 4px; }
 .hero.h-ok .hero-id { background: transparent; }
 .hero.h-ok .hero-status { background: rgba(52, 211, 153, 0.16); border-color: rgba(52, 211, 153, 0.55); }
+
+.hero-alert .ha-note { grid-column: 1 / -1; }
+
+/* 증빙 패널: 히어로용 .proof 글자색(밝은 민트)이 흰 바탕 패널에 새던 문제 */
+details.proof { color: var(--text); font-weight: 400; font-size: 15px; margin-top: 14px; }

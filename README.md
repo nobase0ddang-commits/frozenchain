@@ -11,6 +11,8 @@
 | 💵 정산 토큰 (devnet 테스트 USDC) | [`AWjtQzbi7mgqrgVsfETUXHyjYKJfo5vSso9piampQXxP`](https://explorer.solana.com/address/AWjtQzbi7mgqrgVsfETUXHyjYKJfo5vSso9piampQXxP?cluster=devnet) |
 | ✅ 검증 | `scripts/smoke.mjs` 전체 시나리오 **27단계** devnet 통과 |
 | 📑 피치덱 | [`docs/FrozenChain_pitch_deck.pdf`](docs/FrozenChain_pitch_deck.pdf) |
+| 🎬 영상 | [데모 영상 · 피칭 영상 (릴리스 첨부)](https://github.com/nobase0ddang-commits/frozenchain/releases/tag/submission-20261209) |
+| 📚 문서 | [팀 학습자료](docs/study_guide_ko.md) · [피치 녹음 대본](docs/pitch_script_ko.md) · [금융 심사 Q&A](docs/financial_QA_ko.md) |
 
 ---
 
@@ -92,7 +94,10 @@ API=http://localhost:8787 node scripts/smoke.mjs
 - **센서 신뢰**: 원본의 사후 변조는 해시 체인으로 막지만, 센서가 처음부터 거짓 값을 보내는 것은 막지 못한다 → 센서 기기 키 서명 + Solana Attestation Service로 창고·센서 인증, 다중 센서 교차 검증
 - **데모 서명**: 데모에서는 서버가 화주·대출기관 키를 함께 갖고 서명한다. 실서비스에서는 각자 지갑으로 서명한다.
 - **devnet·테스트 USDC**: 실제 자금은 오가지 않는다.
-- **로드맵**: 감천항 냉동창고 1곳 + 대출기관 1곳 파일럿(담보관리 서비스) → 2027.2 토큰증권 제도 시행 후 창고증권 토큰화 → 수입 냉동육·탄소 지표로 확장
+- **이중담보 차단 범위**: 같은 장부(프로즌체인)를 쓰는 금융기관 사이에서 막는다. 토큰 동결은 법적 질권이 아니며, 법적 효력은 동산담보 등기·질권 계약과 함께 운영한다.
+- **금융 모델(해커톤 MVP)**: 이자·만기·연체 처분 절차 없음, 감정가는 입고 때 고정(시세 미연동), 담보인정비율 70/50/0%는 시연용 정책값, '주의' 즉시 보충 요청(실서비스는 유예 시간·보충 기간 필요), 1 USDC = 1,400원 고정 환산.
+- **품질 수명 수치**: Torry·FAO 지방어 자료를 쓴 시뮬레이션 입력값. 어종·포장·초기 품질에 따라 다르며 파일럿에서 검증한다.
+- **로드맵**: 감천항 냉동창고 1곳 + 대출기관 1곳 파일럿(담보관리 서비스) → 2027.2 토큰증권 제도 시행 후 법률·인허가 검토를 거쳐 창고증권 토큰화 → 수입 냉동육·탄소 지표로 확장
 
 ## 팀
 

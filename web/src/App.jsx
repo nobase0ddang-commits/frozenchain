@@ -496,7 +496,7 @@ function DetailView({ d, base, marks, info, wallets, busy, verify, act, onVerify
             <div className="hero-alert">
               <div className="ha-t">추가담보 요구액</div>
               <div className="ha-v">{won(d.loanAmount - d.loanLimit, d.krwPerUsd)}</div>
-              <div className="ha-note">한도 재산정 결과 · 즉시 처분이 아니라 보충 요청 신호 (실제 운영은 유예기간·재측정 후 처분)</div>
+              <div className="ha-note">보충 요청 신호 · 즉시 처분 아님</div>
               <button className="danger" title="담보를 더 넣는 대신 초과한 만큼 대출을 갚아 해소" disabled={!!busy} onClick={() => act("topup", () => post("repay", { amountMicro: d.loanAmountMicro - d.loanLimitMicro }))}>
                 초과분 상환으로 해소
               </button>

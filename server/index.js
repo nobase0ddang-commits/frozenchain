@@ -302,12 +302,17 @@ function cargoJson(pubkey, a) {
 // 공개 RPC 429 방지용 짧은 캐시 (쓰기 요청이 오면 비움)
 const CACHE_MS = Number(process.env.CACHE_MS || 4000);
 const cache = new Map();
+// 마지막으로 성공한 값: 공개 RPC 가 429 로 막혀도 화면이 비지 않게 이 값을 대신 준다
+const lastGood = new Map();
 async function cached(key, fn) {
   const hit = cache.get(key);
   if (hit && Date.now() - hit.t < CACHE_MS) return hit.p;
-  const p = fn();
+  const p = fn().then((v) => (lastGood.set(key, v), v)).catch((e) => {
+    cache.delete(key);
+    if (lastGood.has(key)) return lastGood.get(key);
+    throw e;
+  });
   cache.set(key, { t: Date.now(), p });
-  p.catch(() => cache.delete(key));
   return p;
 }
 const clearCache = () => cache.clear();
@@ -434,6 +439,8 @@ function simTick() {
     if (s.every && s.n % s.every) continue;
     const target = TARGET[s.mode];
     const diff = target - s.temp;
+    // 고장 시연이 목표 온도까지 끝난 화물은 1분에 한 번만 기록 (공개 RPC 요청 한도 절약)
+    if (s.mode === "failure" && Math.abs(diff) < 0.5 && !s.every) s.every = 6;
     const step = Math.sign(diff) * Math.min(Math.abs(diff), RATE[s.mode]);
     s.temp = s.temp + step + (Math.random() - 0.5) * 0.4;
     recordReading(cargo, Math.round(s.temp * 10) / 10, "sim").catch((e) =>
@@ -602,7 +609,7 @@ async function makeDemoCargo() {
     const olds = (await loadRegistered())
       .filter((x) => x.account.status !== 3 && x.account.product === DEMO_NAME)
       .sort((a, b) => Number(a.account.createdTs.toString()) - Number(b.account.createdTs.toString()));
-    for (const x of olds.slice(0, Math.max(0, olds.length - 4))) {
+    for (const x of olds.slice(0, Math.max(0, olds.length - 2))) {
       const addr = x.publicKey.toBase58();
       sims.delete(addr);
       if (!x.account.lender.equals(PublicKey.default)) await call(`/api/cargos/${addr}/repay`);
