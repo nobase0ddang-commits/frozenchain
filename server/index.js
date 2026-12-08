@@ -335,6 +335,7 @@ async function recordReading(cargo, tempC, sensorId = "sim") {
   return enqueue(cargo, async () => {
     if (stopping) throw new Error("서버 종료 중");
     const onchain = await program.account.cargo.fetch(new PublicKey(cargo));
+    if (!reconcilePending(cargo, onchain)) throw new Error("이전 기록 체인 확정 대기 중");
     let ts = Math.floor(Date.now() / 1000);
     const lastTs = Number(onchain.lastTs.toString());
     if (ts <= lastTs) ts = lastTs + 1;
@@ -360,7 +361,7 @@ async function recordReading(cargo, tempC, sensorId = "sim") {
       sig: null,
       lifeLeftPct: Math.round((1 - usedPpb / 1e9) * 1000) / 10,
     };
-    fs.writeFileSync(pendingOf(cargo), JSON.stringify({ ...row, prevCount: onchain.readingCount }));
+    fs.writeFileSync(pendingOf(cargo), JSON.stringify({ ...row, prevCount: onchain.readingCount, prevLogHash: Buffer.from(onchain.logHash).toString("hex") }));
     // 같은 기록을 다시 보내도 체인이 막는다(ts 는 반드시 증가). 실패처럼 보여도 체인에 들어갔으면
     // 원본을 꼭 저장해야 해시 체인이 끊기지 않는다 → 실패 시 체인 상태를 다시 읽어 확인
     let sig;
@@ -383,6 +384,7 @@ async function recordReading(cargo, tempC, sensorId = "sim") {
           await sleep(1500 * (i + 1));
           continue;
         }
+        if (e.txFailed) fs.rmSync(pendingOf(cargo), { force: true }); // 체인이 거절한 거래: 들어갈 일 없음
         throw e;
       }
     }
@@ -451,24 +453,45 @@ async function shutdown(sig) {
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));
 
-// 재시작 때: 선기록(.pending)이 체인에 실제로 들어갔으면 원본에 붙이고, 아니면 버린다
-function recoverPending(cargo, account) {
+// 선기록(.pending) 정리: 체인에 들어갔으면 원본에 붙이고, 확실히 안 들어갔으면(2분 지나 블록해시 만료) 버린다.
+// 아직 모르면(보낸 직후 재시작 등) 남겨 두고 false → 다음 기록을 미뤄 순서가 꼬이지 않게 한다.
+const PENDING_EXPIRE_SECS = 120;
+function reconcilePending(cargo, account) {
   const pf = pendingOf(cargo);
-  if (!fs.existsSync(pf)) return;
+  if (!fs.existsSync(pf)) return true;
+  let p;
   try {
-    const p = JSON.parse(fs.readFileSync(pf, "utf8"));
-    const rows = readLog(cargo);
-    const last = rows[rows.length - 1];
-    const already = last && last.logHash === p.logHash;
-    if (!already && Buffer.from(account.logHash).toString("hex") === p.logHash && rows.length === p.prevCount && account.readingCount === p.prevCount + 1) {
-      const { prevCount, ...row } = p;
-      appendLog(cargo, { ...row, sig: "재시작 복구" });
-      console.warn(`[복구] ${cargo.slice(0, 6)} 종료 중 끊긴 기록 1건을 원본에 되살림`);
-    }
+    p = JSON.parse(fs.readFileSync(pf, "utf8"));
   } catch (e) {
-    console.error(`[복구] ${cargo.slice(0, 6)} 실패`, e.message);
+    console.error(`[복구] ${cargo.slice(0, 6)} 선기록 파일 손상 → 버림`, e.message);
+    fs.rmSync(pf, { force: true });
+    return true;
   }
-  fs.rmSync(pf, { force: true });
+  const chainHash = Buffer.from(account.logHash).toString("hex");
+  const last = readLogTail(cargo, 3).at(-1);
+  const lastHash = last ? last.logHash : new PublicKey(cargo).toBuffer().toString("hex");
+  if (lastHash === p.logHash) {
+    fs.rmSync(pf, { force: true }); // 이미 원본에 있음
+    return true;
+  }
+  if (chainHash === p.logHash && lastHash === p.prevLogHash && account.readingCount === p.prevCount + 1) {
+    const { prevCount, prevLogHash, ...row } = p;
+    appendLog(cargo, { ...row, sig: row.sig || "재시작 복구" });
+    fs.rmSync(pf, { force: true });
+    clearCache();
+    console.warn(`[복구] ${cargo.slice(0, 6)} 끊겼던 기록 1건을 원본에 되살림`);
+    return true;
+  }
+  if (account.readingCount === p.prevCount) {
+    if (Date.now() / 1000 - p.ts > PENDING_EXPIRE_SECS) {
+      fs.rmSync(pf, { force: true }); // 만료: 체인에 들어갈 수 없음
+      return true;
+    }
+    return false; // 아직 확정 전일 수 있음 → 기다림
+  }
+  console.error(`[복구] ${cargo.slice(0, 6)} 선기록과 체인이 어긋남(체인 ${account.readingCount}건, 선기록 이전 ${p.prevCount}건) → repair_log.mjs 확인 필요`);
+  fs.renameSync(pf, pf + `.bad-${Date.now()}`);
+  return true;
 }
 
 // ───────── API ─────────
@@ -744,15 +767,23 @@ if (registry.size === 0) {
     console.error("화물 주소 불러오기 실패", e.message);
   }
 }
+// 시작 때: 끊긴 선기록 정리 + 원본·체인 건수 대조 (출고 전 화물만)
+try {
+  for (const x of await loadRegistered()) {
+    if (x.account.status === 3) continue;
+    const addr = x.publicKey.toBase58();
+    reconcilePending(addr, x.account);
+    const nLocal = readLog(addr).length;
+    if (x.account.readingCount > 0 && nLocal !== x.account.readingCount)
+      console.warn(`[대조] ${addr.slice(0, 6)} 원본 ${nLocal}건 ≠ 체인 ${x.account.readingCount}건${fs.existsSync(pendingOf(addr)) ? " (확정 대기 1건)" : " → repair_log.mjs 필요"}`);
+  }
+} catch (e) {
+  console.error("시작 대조 실패", e.message);
+}
 // 재시작해도 실제 시간 샘플 화물(배속 1, 출고 전)은 정상 보관 시뮬레이터를 다시 켠다
 if (process.env.AUTO_SAMPLE_SIM !== "0") {
   try {
     for (const x of await loadRegistered()) {
-      const addr = x.publicKey.toBase58();
-      recoverPending(addr, x.account);
-      const nLocal = readLog(addr).length;
-      if (x.account.readingCount > 0 && nLocal !== x.account.readingCount)
-        console.warn(`[대조] ${addr.slice(0, 6)} 원본 ${nLocal}건 ≠ 체인 ${x.account.readingCount}건 → repair_log.mjs 필요`);
       // 실제 시간 샘플 + 기록이 이미 쌓인 담보 화물(시연용 이탈 샘플 등)은 계속 측정 → "측정 중단" 오표시 방지
       const a = x.account;
       if (a.status !== 3 && (a.timeScale === 1 || (a.readingCount > 0 && !a.lender.equals(PublicKey.default))))
