@@ -185,6 +185,8 @@ function readLogTail(cargo, n = 150) {
 function appendLog(cargo, row) {
   fs.appendFileSync(fileOf(cargo), JSON.stringify(row) + "\n");
 }
+// 보내기 직전 기록을 따로 적어 둔다(선기록). 보내는 도중 서버가 꺼져도, 재시작 때 체인과 대조해 되살린다
+const pendingOf = (cargo) => fileOf(cargo) + ".pending";
 
 // ───────── 화물 주소 목록 (서버가 기억) ─────────
 const REG_PATH = path.join(DATA_DIR, "cargos.json");
@@ -327,8 +329,11 @@ function enqueue(cargo, job) {
   return next;
 }
 
+let stopping = false;
 async function recordReading(cargo, tempC, sensorId = "sim") {
+  if (stopping) throw new Error("서버 종료 중");
   return enqueue(cargo, async () => {
+    if (stopping) throw new Error("서버 종료 중");
     const onchain = await program.account.cargo.fetch(new PublicKey(cargo));
     let ts = Math.floor(Date.now() / 1000);
     const lastTs = Number(onchain.lastTs.toString());
@@ -339,6 +344,23 @@ async function recordReading(cargo, tempC, sensorId = "sim") {
     const dataHash = crypto.createHash("sha256").update(rawStr).digest();
 
     const logHash = chainStep(Buffer.from(onchain.logHash), tempX10, ts, dataHash);
+    // 체인과 같은 계산으로 이 기록 뒤의 소진 수명(%)을 함께 저장 (그래프용)
+    let usedPpb = Number(onchain.lifeUsedPpb.toString());
+    if (onchain.readingCount > 0) {
+      const tAvg = Math.trunc((onchain.lastTempX10 + tempX10) / 2);
+      const eff = (ts - lastTs) * onchain.timeScale;
+      usedPpb = Math.min(1e9, usedPpb + Math.floor((eff / (pslDays(onchain.pslTempsX10, onchain.pslDays, tAvg) * 86400)) * 1e9));
+    }
+    const row = {
+      raw: rawStr,
+      tempX10,
+      ts,
+      dataHash: dataHash.toString("hex"),
+      logHash: logHash.toString("hex"),
+      sig: null,
+      lifeLeftPct: Math.round((1 - usedPpb / 1e9) * 1000) / 10,
+    };
+    fs.writeFileSync(pendingOf(cargo), JSON.stringify({ ...row, prevCount: onchain.readingCount }));
     // 같은 기록을 다시 보내도 체인이 막는다(ts 는 반드시 증가). 실패처럼 보여도 체인에 들어갔으면
     // 원본을 꼭 저장해야 해시 체인이 끊기지 않는다 → 실패 시 체인 상태를 다시 읽어 확인
     let sig;
@@ -365,23 +387,9 @@ async function recordReading(cargo, tempC, sensorId = "sim") {
       }
     }
 
-    // 체인과 같은 계산으로 이 기록 뒤의 소진 수명(%)을 함께 저장 (그래프용)
-    let usedPpb = Number(onchain.lifeUsedPpb.toString());
-    if (onchain.readingCount > 0) {
-      const tAvg = Math.trunc((onchain.lastTempX10 + tempX10) / 2);
-      const eff = (ts - lastTs) * onchain.timeScale;
-      usedPpb = Math.min(1e9, usedPpb + Math.floor((eff / (pslDays(onchain.pslTempsX10, onchain.pslDays, tAvg) * 86400)) * 1e9));
-    }
-    const row = {
-      raw: rawStr,
-      tempX10,
-      ts,
-      dataHash: dataHash.toString("hex"),
-      logHash: logHash.toString("hex"),
-      sig,
-      lifeLeftPct: Math.round((1 - usedPpb / 1e9) * 1000) / 10,
-    };
+    row.sig = sig;
     appendLog(cargo, row);
+    fs.rmSync(pendingOf(cargo), { force: true });
     clearCache();
     return row;
   });
@@ -429,7 +437,39 @@ function simTick() {
     );
   }
 }
-setInterval(simTick, SIM_SECS * 1000);
+const simTimer = setInterval(simTick, SIM_SECS * 1000);
+
+// 종료 신호(배포·재시작): 새 기록을 멈추고, 보내는 중인 기록이 끝나 원본까지 저장된 뒤 종료
+async function shutdown(sig) {
+  if (stopping) return;
+  stopping = true;
+  clearInterval(simTimer);
+  console.log(`[${sig}] 보내는 중인 기록 마무리 후 종료`);
+  await Promise.race([Promise.allSettled([...queues.values()]), sleep(60000)]);
+  process.exit(0);
+}
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));
+
+// 재시작 때: 선기록(.pending)이 체인에 실제로 들어갔으면 원본에 붙이고, 아니면 버린다
+function recoverPending(cargo, account) {
+  const pf = pendingOf(cargo);
+  if (!fs.existsSync(pf)) return;
+  try {
+    const p = JSON.parse(fs.readFileSync(pf, "utf8"));
+    const rows = readLog(cargo);
+    const last = rows[rows.length - 1];
+    const already = last && last.logHash === p.logHash;
+    if (!already && Buffer.from(account.logHash).toString("hex") === p.logHash && rows.length === p.prevCount && account.readingCount === p.prevCount + 1) {
+      const { prevCount, ...row } = p;
+      appendLog(cargo, { ...row, sig: "재시작 복구" });
+      console.warn(`[복구] ${cargo.slice(0, 6)} 종료 중 끊긴 기록 1건을 원본에 되살림`);
+    }
+  } catch (e) {
+    console.error(`[복구] ${cargo.slice(0, 6)} 실패`, e.message);
+  }
+  fs.rmSync(pf, { force: true });
+}
 
 // ───────── API ─────────
 const app = express();
@@ -708,6 +748,11 @@ if (registry.size === 0) {
 if (process.env.AUTO_SAMPLE_SIM !== "0") {
   try {
     for (const x of await loadRegistered()) {
+      const addr = x.publicKey.toBase58();
+      recoverPending(addr, x.account);
+      const nLocal = readLog(addr).length;
+      if (x.account.readingCount > 0 && nLocal !== x.account.readingCount)
+        console.warn(`[대조] ${addr.slice(0, 6)} 원본 ${nLocal}건 ≠ 체인 ${x.account.readingCount}건 → repair_log.mjs 필요`);
       // 실제 시간 샘플 + 기록이 이미 쌓인 담보 화물(시연용 이탈 샘플 등)은 계속 측정 → "측정 중단" 오표시 방지
       const a = x.account;
       if (a.status !== 3 && (a.timeScale === 1 || (a.readingCount > 0 && !a.lender.equals(PublicKey.default))))

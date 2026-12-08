@@ -680,7 +680,10 @@ function Portfolio({ cargos, onOpen }) {
   const loans = cargos.filter((c) => c.pledged && c.lenderName === "A저축은행");
   const sum = (arr, f) => arr.reduce((s, c) => s + f(c), 0);
   const calls = loans.filter((c) => c.marginCall);
-  const avgLife = loans.length ? sum(loans, (c) => 100 - c.lifeUsedPct) / loans.length : null;
+  // 온도 기록이 없는 화물은 평가 전: 한도 합계·평균 수명·스트레스 테스트에서 뺀다
+  const rated = loans.filter((c) => !noData(c));
+  const unrated = loans.length - rated.length;
+  const avgLife = rated.length ? sum(rated, (c) => 100 - c.lifeUsedPct) / rated.length : null;
   return (
     <section className="portfolio">
       <div className="port-head">
@@ -693,7 +696,7 @@ function Portfolio({ cargos, onOpen }) {
       <div className="kpis">
         <Stat label="담보 화물" value={`${loans.length}건`} sub={`${sum(loans, (c) => c.weightKg).toLocaleString()}kg`} />
         <Stat label="대출 잔액 합계" value={won(sum(loans, (c) => c.loanAmount))} sub={usdc(sum(loans, (c) => c.loanAmount))} tone="key" />
-        <Stat label="현재 대출한도 합계" value={won(sum(loans, (c) => c.loanLimit))} sub={usdc(sum(loans, (c) => c.loanLimit))} />
+        <Stat label="현재 대출한도 합계" value={won(sum(rated, (c) => c.loanLimit))} sub={unrated ? `평가 전 ${unrated}건 제외` : usdc(sum(rated, (c) => c.loanLimit))} />
         <Stat label="담보 보충 필요" value={`${calls.length}건`} sub={calls.length ? `부족 ${won(sum(calls, (c) => c.loanAmount - c.loanLimit))}` : "없음"} tone={calls.length ? "bad" : "ok"} />
         <Stat label="평균 남은 품질 수명" value={avgLife == null ? "—" : `${avgLife.toFixed(1)}%`} />
       </div>
@@ -719,12 +722,12 @@ function Portfolio({ cargos, onOpen }) {
                   <td>
                     {c.product} <span className="muted small">{c.warehouse}</span>
                   </td>
-                  <td className={["ok-text", "warn-text", "bad-text", ""][c.status]}>{stName(c)}{isStale(c) ? " · 측정 중단" : ""}</td>
+                  <td className={noData(c) ? "muted" : ["ok-text", "warn-text", "bad-text", ""][c.status]}>{stName(c)}{isStale(c) ? " · 측정 중단" : ""}</td>
                   <td>{c.lastTempC == null ? "—" : `${c.lastTempC.toFixed(1)}℃`}</td>
-                  <td>{(100 - c.lifeUsedPct).toFixed(1)}%</td>
+                  <td>{noData(c) ? "—" : `${(100 - c.lifeUsedPct).toFixed(1)}%`}</td>
                   <td>{won(c.loanAmount)}</td>
                   <td>{noData(c) ? "평가 전" : won(c.loanLimit)}</td>
-                  <td className={c.marginCall ? "bad-text" : "muted"}>{c.marginCall ? won(c.loanAmount - c.loanLimit) : "—"}</td>
+                  <td className={c.marginCall ? "bad-text" : noData(c) ? "warn-text" : "muted"}>{c.marginCall ? won(c.loanAmount - c.loanLimit) : noData(c) ? "평가 대기" : "—"}</td>
                 </tr>
               ))}
             </tbody>
@@ -743,7 +746,8 @@ function Portfolio({ cargos, onOpen }) {
             </thead>
             <tbody>
               {STRESS.map((s) => {
-                const r = loans.map((c) => stressOf(c, s));
+                const r = rated.map((c) => stressOf(c, s));
+                if (!r.length) return null;
                 const worst = Math.max(...r.map((x) => x.status));
                 return (
                   <tr key={s.id}>
@@ -759,7 +763,7 @@ function Portfolio({ cargos, onOpen }) {
               })}
             </tbody>
           </table>
-          <p className="muted small">품질 손실은 작아도, 한계 온도 도달·허용 시간 초과 시 담보인정비율 0% 규칙으로 즉시 보충 요청</p>
+          <p className="muted small">품질 손실은 작아도, 한계 온도 도달·허용 시간 초과 시 담보인정비율 0% 규칙으로 즉시 보충 요청{unrated ? ` · 온도 기록 없는 화물 ${unrated}건은 제외` : ""}</p>
         </>
       )}
     </section>
@@ -789,12 +793,12 @@ function Certificate({ addr }) {
     ["현재 품온 / 최고 품온", c.lastTempC == null ? "—" : `${c.lastTempC.toFixed(1)}℃ / ${c.peakTempC.toFixed(1)}℃`],
     ["남은 품질 수명", `${c.remainingDays18}일 (-18℃ 기준, ${c.lifeUsedPct}% 소진)`],
     ["감정가", `${won(c.appraisedValue, c.krwPerUsd)} (${usdc(c.appraisedValue)})`],
-    ["담보가치", `${won(c.collateralValue, c.krwPerUsd)} (${usdc(c.collateralValue)})`],
-    ["담보인정비율", `${c.ltvBps / 100}%`],
-    ["대출한도", `${won(c.loanLimit, c.krwPerUsd)} (${usdc(c.loanLimit)})`],
+    ["담보가치", noData(c) ? "평가 전 (온도 기록 없음)" : `${won(c.collateralValue, c.krwPerUsd)} (${usdc(c.collateralValue)})`],
+    ["담보인정비율", noData(c) ? "—" : `${c.ltvBps / 100}%`],
+    ["대출한도", noData(c) ? "평가 전" : `${won(c.loanLimit, c.krwPerUsd)} (${usdc(c.loanLimit)})`],
     ["질권자 / 대출 잔액", c.pledged ? `${c.lenderName} / ${won(c.loanAmount, c.krwPerUsd)}` : "설정 없음"],
     ["온도 기록", `${c.readingCount}건`],
-    ["기록 무결성", v ? (v.ok ? "✓ 원본과 블록체인 기록 일치" : "✗ 불일치") : "확인 중"],
+    ["기록 무결성", noData(c) ? "검증할 기록 없음" : v ? (v.ok ? "✓ 원본과 블록체인 기록 일치" : "✗ 불일치") : "확인 중"],
   ];
   return (
     <div className="cert">
