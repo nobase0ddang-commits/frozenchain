@@ -575,11 +575,24 @@ app.post("/api/cargos", async (req, res, next) => {
 // 심사위원 체험용: 정상 상태 + 대출 실행된 시연 화물을 한 번에 만든다 (입고 → 첫 측정 → 한도의 80% 대출)
 // 체험 화물이 많아지면 가장 오래된 것부터 상환·출고해 목록을 깔끔하게 유지
 const DEMO_NAME = "냉동 고등어 (체험용)";
-let demoBusy = false;
+let demoQueue = Promise.resolve();
+let demoWaiting = 0;
 app.post("/api/demo-cargo", async (_req, res, next) => {
-  if (demoBusy) return res.status(429).json({ error: "체험 화물을 만드는 중입니다. 잠시 뒤 다시 눌러 주세요." });
-  demoBusy = true;
+  // 여러 명이 동시에 눌러도 공개 RPC 가 몰리지 않게 한 건씩 차례로 만든다
+  if (demoWaiting >= 5) return res.status(429).json({ error: "체험 화물 요청이 몰렸습니다. 30초 뒤 다시 눌러 주세요." });
+  demoWaiting++;
+  const job = demoQueue.then(() => makeDemoCargo());
+  demoQueue = job.catch(() => {});
   try {
+    res.json(await job);
+  } catch (e) {
+    next(e);
+  } finally {
+    demoWaiting--;
+  }
+});
+async function makeDemoCargo() {
+  {
     const call = async (p, body) => {
       const r = await fetch(`http://127.0.0.1:${PORT}${p}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) });
       const j = await r.json().catch(() => ({}));
@@ -589,7 +602,7 @@ app.post("/api/demo-cargo", async (_req, res, next) => {
     const olds = (await loadRegistered())
       .filter((x) => x.account.status !== 3 && x.account.product === DEMO_NAME)
       .sort((a, b) => Number(a.account.createdTs.toString()) - Number(b.account.createdTs.toString()));
-    for (const x of olds.slice(0, Math.max(0, olds.length - 2))) {
+    for (const x of olds.slice(0, Math.max(0, olds.length - 4))) {
       const addr = x.publicKey.toBase58();
       sims.delete(addr);
       if (!x.account.lender.equals(PublicKey.default)) await call(`/api/cargos/${addr}/repay`);
@@ -607,18 +620,14 @@ app.post("/api/demo-cargo", async (_req, res, next) => {
       timeScale: 1800,
     });
     await recordReading(r.address, -20.0, "sim");
-    sims.set(r.address, { mode: "normal", temp: -20 });
+    sims.set(r.address, { mode: "normal", temp: -20, every: 3 }); // 시연 버튼을 누르기 전엔 30초마다
     clearCache();
     const c = await fetchCargo(r.address);
     await call(`/api/cargos/${r.address}/pledge`, { loanAmountMicro: Math.floor(c.loanLimitMicro * 0.8), lender: "A" });
     clearCache();
-    res.json({ address: r.address });
-  } catch (e) {
-    next(e);
-  } finally {
-    demoBusy = false;
+    return { address: r.address, loanAmount: (Math.floor(c.loanLimitMicro * 0.8) / 1e6) };
   }
-});
+}
 
 app.get("/api/cargos/:addr", async (req, res, next) => {
   try {

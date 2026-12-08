@@ -282,10 +282,12 @@ function Dashboard({ initialTab }) {
                 const r = await api("/api/demo-cargo", { method: "POST" });
                 await loadList();
                 setSelected(r.address);
+                const now = Date.now();
+                setFeed((f) => [{ id: `demo-${now}`, at: now, addr: r.address, ts: now / 1000, tone: "ok", noMark: true, short: "대출 실행", text: `체험 화물 입고 · A저축은행 ${won(r.loanAmount)} 대출 실행 (한도의 80%) · 이제 「문 열림」을 눌러 보세요` }, ...f].slice(0, 30));
               })
             }
           >
-            {busy === "demo" ? "만드는 중… (약 20초)" : "▶ 새 체험 화물 만들기"}
+            {busy === "demo" ? "만드는 중… (5~20초)" : "▶ 새 체험 화물 만들기"}
           </button>
         </div>
       )}
@@ -453,6 +455,9 @@ function DetailView({ d, base, marks, info, wallets, busy, verify, act, onVerify
             </div>
           )}
           {stale && <div className="hero-stale">⏸ 측정 중단 · 평가 보류</div>}
+          {!stale && d.sim && d.sim !== "normal" && d.lastTs && Date.now() / 1000 - d.lastTs > 30 && (
+            <div className="hero-stale">⏳ 블록체인 기록 지연 · 공개 devnet 혼잡으로 재시도 중 (확정된 기록만 반영)</div>
+          )}
         </div>
         <div className="hero-temp">
           {byHistory ? (
@@ -512,7 +517,7 @@ function DetailView({ d, base, marks, info, wallets, busy, verify, act, onVerify
           {["normal", "door", "failure"].map((m, i) => (
             <Fragment key={m}>
               {i > 0 && <span className="step-arrow" aria-hidden>›</span>}
-              <button className={`step ${d.sim === m ? "on" : ""}`} disabled={!!busy} onClick={() => act(m, () => post("sim", { mode: m }))}>
+              <button className={`step st-${m} ${d.sim === m ? "on" : ""}`} disabled={!!busy} onClick={() => act(m, () => post("sim", { mode: m }))}>
                 <b>{i + 1}</b> {SIM_NAME[m]}
                 <small>{d.sim === m ? "● 진행 중" : SIM_HINT[m]}</small>
               </button>
