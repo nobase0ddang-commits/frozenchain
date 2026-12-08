@@ -18,6 +18,7 @@ const STATUS_CLASS = ["ok", "warn", "bad", "done"];
 const usd = (n) =>
   n == null ? "-" : "$" + Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 // 화면 주 표기는 원화(고정 환율 환산), USDC 는 보조
+const fmtHours = (h) => (h >= 1 ? `${Math.round(h * 10) / 10}시간` : `${Math.round(h * 60)}분`);
 const won = (n, rate = 1400) => {
   if (n == null) return "-";
   const v = n * rate;
@@ -495,6 +496,7 @@ function DetailView({ d, base, marks, info, wallets, busy, verify, act, onVerify
             <div className="hero-alert">
               <div className="ha-t">추가담보 요구액</div>
               <div className="ha-v">{won(d.loanAmount - d.loanLimit, d.krwPerUsd)}</div>
+              <div className="ha-note">한도 재산정 결과 · 즉시 처분이 아니라 보충 요청 신호 (실제 운영은 유예기간·재측정 후 처분)</div>
               <button className="danger" title="담보를 더 넣는 대신 초과한 만큼 대출을 갚아 해소" disabled={!!busy} onClick={() => act("topup", () => post("repay", { amountMicro: d.loanAmountMicro - d.loanLimitMicro }))}>
                 초과분 상환으로 해소
               </button>
@@ -527,6 +529,9 @@ function DetailView({ d, base, marks, info, wallets, busy, verify, act, onVerify
             ■ 정지
           </button>
           {d.timeScale > 1 && <span className="scenario-speed">배속 1초 = {fmtScale(d.timeScale)}</span>}
+          {d.timeScale > 1 && d.status === 0 && d.lifeUsedPct > 15 && (
+            <span className="scenario-speed">· 대기 중에도 배속으로 보관 기간이 흘러 수명이 줄었습니다 — 위 「새 체험 화물 만들기」로 새로 시작</span>
+          )}
           <span className="spacer" />
           <a className="btn-link" href={`#cert-${a}`}>
             담보확인서
@@ -538,7 +543,7 @@ function DetailView({ d, base, marks, info, wallets, busy, verify, act, onVerify
         <Stat label="입고 후 최고 품온" value={d.peakTempC == null ? "—" : `${d.peakTempC.toFixed(1)}℃`} sub="입고 이후 최고값" />
         <Stat label="남은 품질 수명" value={`${d.remainingDays18}일`} sub={`-18℃ 기준 · ${d.lifeUsedPct}% 소진`} tone={d.lifeUsedPct >= 100 ? "bad" : d.lifeUsedPct >= 30 ? "warn" : ""} />
         <Stat label="품질 저하 속도" value={d.lastTempC == null ? "—" : `${d.speedVs18}배`} sub="-18℃ 대비" tone={d.speedVs18 > 1.05 ? "warn" : ""} />
-        <Stat label="기준 초과 누적" value={`${d.excursionSecs}초`} sub={`허용 ${d.toleranceSecs}초`} />
+        <Stat label="기준 초과 누적" value={`${d.excursionSecs}초`} sub={d.timeScale > 1 ? `허용 ${d.toleranceSecs}초 (실제 시간 · 시연 배속 환산 ${fmtHours((d.toleranceSecs * d.timeScale) / 3600)})` : `허용 ${d.toleranceSecs}초`} />
       </div>
 
       <div className="loan">
@@ -558,8 +563,10 @@ function DetailView({ d, base, marks, info, wallets, busy, verify, act, onVerify
           />
         </div>
         <p className="model-note">
-          남은 수명 = 어종별 온도-보관기간 곡선(FAO·Torry 지방어 기준)으로 계산 · 기준 온도 초과 누적이 허용 시간을 넘거나 한계 온도에 닿으면 담보인정 0% ·{" "}
-          <b>해커톤 MVP 산정 모델이며 실제 적용 시 품목별 검증과 감정평가가 필요합니다</b>
+          남은 수명 = 어종별 온도-보관기간 곡선(FAO·Torry 지방어 기준)으로 계산 · 기준 온도 초과 누적이 허용 시간을 넘거나 한계 온도에 닿으면 <b>담보인정 0%</b>
+          (가공·사료용 처분 회수가치는 있으나 정상 담보로 인정하지 않는 보수적 기준) · 주의 단계 50%는 측정되지 않는 손상(재결정 등)에 대한 안전마진 ·
+          감정가는 입고 시 고정 · 1 USDC = 1,400원 고정 환산 · 이자·만기·처분 절차는 미구현 ·{" "}
+          <b>해커톤 MVP 산정 모델이며 실제 적용 시 시세 연동(위판가)·품목별 검증·감정평가가 필요합니다</b>
         </p>
         {d.status !== 3 && (
           <div className="controls">
@@ -722,7 +729,9 @@ function stressOf(c, s) {
   const lossPct = (s.hours / (pslDays(c.pslPoints, s.tempC) * 24)) * 100;
   const quality = Math.max(0, c.qualityBps / 100 - lossPct);
   const excursion = c.excursionSecs + s.hours * 3600;
-  const status = s.tempC >= c.criticalTempC || excursion > c.toleranceSecs ? 2 : s.tempC > c.maxTempC ? 1 : 0;
+  const hit = s.tempC >= c.criticalTempC || excursion > c.toleranceSecs ? 2 : s.tempC > c.maxTempC ? 1 : 0;
+  // 상태는 되돌아가지 않는다: 현재 상태보다 좋아질 수 없음
+  const status = Math.max(c.status, hit);
   const ltv = [70, 50, 0][status];
   const limit = (c.appraisedValue * quality * ltv) / 10000;
   return { lossPct, status, limit, short: Math.max(0, c.loanAmount - limit) };
@@ -800,32 +809,66 @@ function Portfolio({ cargos, onOpen }) {
             <thead>
               <tr>
                 <th>시나리오</th>
-                <th>품질 수명 감소</th>
-                <th>판정</th>
+                <th>판정 (화물 수)</th>
                 <th>대출한도 합계</th>
+                <th>한도 감소</th>
                 <th>보충 필요액</th>
               </tr>
             </thead>
             <tbody>
-              {STRESS.map((s) => {
-                const r = rated.map((c) => stressOf(c, s));
-                if (!r.length) return null;
-                const worst = Math.max(...r.map((x) => x.status));
-                return (
-                  <tr key={s.id}>
+              {(() => {
+                const nowLimit = sum(rated, (c) => c.loanLimit);
+                const counts = (arr) =>
+                  [0, 1, 2]
+                    .map((k) => [k, arr.filter((x) => x === k).length])
+                    .filter(([, n]) => n)
+                    .map(([k, n]) => (
+                      <span key={k} className={["ok-text", "warn-text", "bad-text"][k]}>
+                        {["정상", "주의", "이탈"][k]} {n}{" "}
+                      </span>
+                    ));
+                return [
+                  <tr key="now" className="now-row">
                     <td>
-                      <b>{s.name}</b> <span className="muted small">({s.tempC}℃)</span>
+                      <b>현재</b> <span className="muted small">(사고 전)</span>
                     </td>
-                    <td>−{(sum(r, (x) => x.lossPct) / r.length).toFixed(2)}%p</td>
-                    <td className={["ok-text", "warn-text", "bad-text"][worst]}>{["정상", "주의", "이탈"][worst]}</td>
-                    <td>{won(sum(r, (x) => x.limit))}</td>
-                    <td className={sum(r, (x) => x.short) > 0 ? "bad-text" : "muted"}>{won(sum(r, (x) => x.short))}</td>
-                  </tr>
-                );
-              })}
+                    <td>{counts(rated.map((c) => c.status))}</td>
+                    <td>{won(nowLimit)}</td>
+                    <td className="muted">—</td>
+                    <td className={sum(rated, (c) => Math.max(0, c.loanAmount - c.loanLimit)) > 0 ? "bad-text" : "muted"}>{won(sum(rated, (c) => Math.max(0, c.loanAmount - c.loanLimit)))}</td>
+                  </tr>,
+                  ...STRESS.map((s) => {
+                    const r = rated.map((c) => stressOf(c, s));
+                    if (!r.length) return null;
+                    const lim = sum(r, (x) => x.limit);
+                    return (
+                      <tr key={s.id}>
+                        <td>
+                          <b>{s.name}</b> <span className="muted small">({s.tempC}℃)</span>
+                        </td>
+                        <td>{counts(r.map((x) => x.status))}</td>
+                        <td>{won(lim)}</td>
+                        <td className={nowLimit - lim > 0 ? "warn-text" : "muted"}>{nowLimit - lim > 0 ? `▼${won(nowLimit - lim)}` : "—"}</td>
+                        <td className={sum(r, (x) => x.short) > 0 ? "bad-text" : "muted"}>{won(sum(r, (x) => x.short))}</td>
+                      </tr>
+                    );
+                  }),
+                ];
+              })()}
             </tbody>
           </table>
-          <p className="muted small">품질 손실은 작아도, 한계 온도 도달·허용 시간 초과 시 담보인정비율 0% 규칙으로 즉시 보충 요청{unrated ? ` · 온도 기록 없는 화물 ${unrated}건은 제외` : ""}</p>
+          {(() => {
+            const byWh = {};
+            for (const c of rated) byWh[c.warehouse] = (byWh[c.warehouse] || 0) + c.loanAmount;
+            const tot = sum(rated, (c) => c.loanAmount);
+            const top = Object.entries(byWh).sort((a, b) => b[1] - a[1])[0];
+            return top && tot > 0 ? (
+              <p className="conc">
+                창고 집중도 · <b>{top[0]}</b> 대출 잔액의 <b>{Math.round((top[1] / tot) * 100)}%</b> — 같은 창고 화물은 정전·고장을 함께 맞음 · 아래 시나리오는 전 화물 동시 발생(최악) 가정
+              </p>
+            ) : null;
+          })()}
+          <p className="muted small">시나리오는 실제 시간 기준 · 현재 상태보다 좋아지지 않음(이력 유지) · 품질 손실은 작아도 한계 온도 도달·허용 시간 초과 시 담보인정 0% 규칙으로 보충 요청 · 감정가·환율 변동은 미반영{unrated ? ` · 온도 기록 없는 화물 ${unrated}건은 제외` : ""}</p>
         </>
       )}
     </section>

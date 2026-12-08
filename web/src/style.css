@@ -342,3 +342,8 @@ tr.row-bad:hover td { background: #fde4e4; }
 .scenario .step.st-failure:not(.on) { border-color: #ef4444; box-shadow: inset 0 -3px 0 #ef4444; }
 .scenario .step.st-door.on { background: #d97706; border-color: #d97706; }
 .scenario .step.st-failure.on { background: #dc2626; border-color: #dc2626; }
+
+/* 금융 검토: 보충 요청 설명, 현재 행, 집중도 */
+.hero-alert .ha-note { font-size: 11px; opacity: .85; margin: 2px 0 6px; line-height: 1.35; }
+.stress tr.now-row td { background: #f1f5f9; }
+.portfolio .conc { margin: 8px 0 2px; padding: 8px 10px; border-left: 3px solid #f59e0b; background: #fffbeb; font-size: 13px; }
