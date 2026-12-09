@@ -4,17 +4,12 @@
 
 ## 📌 제출 최종본
 
-> 아래 파일이 전부 최종본입니다. v3·v4·날짜가 붙은 옛 파일은 없습니다.
-
 | 항목 | 파일·링크 |
 |---|---|
-| 📑 프로젝트 소개서 (피치덱 PDF, 유일한 최종 PDF) | [`docs/FrozenChain_pitch_deck.pdf`](docs/FrozenChain_pitch_deck.pdf) |
-| 🎤 3분 피칭 대본 (발표: 박선규) | [`docs/pitch_script_ko.md`](docs/pitch_script_ko.md) |
-| 🎬 3분 피칭 영상 (AI 음성) | [FrozenChain_pitch_3min.mp4](https://github.com/nobase0ddang-commits/frozenchain/releases/download/submission-20261209/FrozenChain_pitch_3min.mp4) |
-| 🎙 녹음용 영상 | [자막가이드 영상](https://github.com/nobase0ddang-commits/frozenchain/releases/download/submission-20261209/FrozenChain_pitch_subtitle_guide.mp4) · [무음 영상](https://github.com/nobase0ddang-commits/frozenchain/releases/download/submission-20261209/FrozenChain_pitch_silent.mp4) |
-| 🖥 데모 영상 | [FrozenChain_demo.mp4](https://github.com/nobase0ddang-commits/frozenchain/releases/download/submission-20261209/FrozenChain_demo.mp4) |
+| 📑 프로젝트 소개서 (피치덱 PDF) | [`docs/FrozenChain_pitch_deck.pdf`](docs/FrozenChain_pitch_deck.pdf) |
+| 🎬 3분 피칭 영상 | [YouTube](https://youtu.be/EH_suI0G6eE) |
+| 🖥 데모 영상 | [YouTube](https://youtu.be/O-dWnNsjJ5w) |
 | 🔴 라이브 데모 | **http://64.176.230.17:8787** (Solana devnet, 누구나 직접 조작 가능) |
-| 📚 학습자료 · 금융 Q&A | [`docs/study_guide_ko.md`](docs/study_guide_ko.md) · [`docs/financial_QA_ko.md`](docs/financial_QA_ko.md) |
 
 ---
 
