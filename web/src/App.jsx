@@ -13,7 +13,7 @@ import {
 import QRCode from "qrcode";
 
 // ───────── 공통 ─────────
-const STATUS_CLASS = ["ok", "warn", "bad", "done"];
+const STATUS_CLASS = ["ok", "warn", "bad", "done", "bad", "done"];
 // 금액은 테스트 USDC. 원화는 고정 환율 환산(참고용)
 const usd = (n) =>
   n == null ? "-" : "$" + Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -69,9 +69,9 @@ function pslDays(points, tempC) {
 }
 
 // 아직 품온 기록이 하나도 없는 화물: 평가 전 (대출 불가)
-const noData = (c) => c && c.readingCount === 0 && c.status !== 3;
+const noData = (c) => c && c.readingCount === 0 && c.status < 3;
 const stName = (c) => (noData(c) ? "측정 대기" : c.statusName);
-const isStale = (c) => c && c.readingCount > 0 && c.status !== 3 && Date.now() / 1000 - c.lastTs > STALE_SECS;
+const isStale = (c) => c && c.readingCount > 0 && c.status < 3 && Date.now() / 1000 - c.lastTs > STALE_SECS;
 
 // 주소 해시: #lender, #cert-<화물주소>
 function useHash() {
@@ -106,12 +106,16 @@ function Dashboard({ initialTab }) {
   const [toast, setToast] = useState(null);
   const prevRef = useRef({});
   const baseRef = useRef({});
+  const selRef = useRef(null);
+  useEffect(() => {
+    selRef.current = selected;
+  }, [selected]);
 
   const loadList = useCallback(async () => {
     try {
       // 출고 화물은 숨김. 실제 시간 샘플을 맨 위에, 그다음 최신 순
       const list = (await api("/api/cargos"))
-        .filter((c) => c.status !== 3)
+        .filter((c) => c.status !== 3 && (c.status !== 5 || c.address === selRef.current))
         .sort((a, b) => (a.timeScale === 1 ? 0 : 1) - (b.timeScale === 1 ? 0 : 1) || b.createdTs - a.createdTs);
       setCargos(list);
       setSelected((s) => s || (list.find((c) => c.timeScale > 1 && c.status === 0 && c.pledged && !noData(c)) || list[0])?.address || null);
@@ -171,7 +175,11 @@ function Dashboard({ initialTab }) {
       baseRef.current[n.address] = { limit: n.loanLimit, collateral: n.collateralValue, label: `'${SIM_NAME[n.sim]}' 시작` };
       out.push({ tone: "info", text: `시연: ${SIM_NAME[n.sim]} 시작`, short: SIM_NAME[n.sim] });
     }
-    if (p.status !== n.status && n.status !== 3)
+    if (p.status !== 4 && n.status === 4)
+      out.push({ tone: "bad", text: `질권 실행 · 화물 토큰 ${n.weightKg.toLocaleString()}개 → ${n.lenderName} (실물 처분 대기)`, short: "질권 실행" });
+    if (p.enforcement && !p.enforcement.graceActive && n.enforcement?.graceActive)
+      out.push({ tone: "warn", text: `담보 보충 유예 시작 · 실제 ${n.enforcement.graceHoursReal}시간 안에 보충하지 않으면 질권 실행`, short: "유예 시작" });
+    if (p.status !== n.status && n.status < 3)
       out.push({
         tone: STATUS_CLASS[n.status],
         text: `상태 ${p.statusName} → ${n.statusName} · 담보인정비율 ${p.ltvBps / 100}% → ${n.ltvBps / 100}%`,
@@ -399,6 +407,82 @@ function Feed({ items }) {
 }
 
 // 상태 판정 사유 (현재 온도와 과거 이력을 구분해 보여줌)
+function EnforcementPanel({ d, busy, act, post }) {
+  const e = d.enforcement;
+  const [now, setNow] = useState(() => Date.now() / 1000);
+  useEffect(() => {
+    if (!e?.graceActive) return;
+    const t = setInterval(() => setNow(Date.now() / 1000), 1000);
+    return () => clearInterval(t);
+  }, [e?.graceActive]);
+  if (!e || (!d.marginCall && d.status < 3) || d.status === 3) return null;
+  const r = d.krwPerUsd;
+  const left = e.graceActive ? Math.max(0, Math.ceil(e.graceDeadline - now)) : null;
+  const total = e.graceActive ? Math.max(1, e.graceDeadline - e.graceSince) : 1;
+  const realLeft = left != null ? (left * Math.max(1, d.timeScale)) / 3600 : null;
+  const tx = (sig) => sig;
+  return (
+    <div className={`enforce e-${d.status >= 4 ? "done" : e.seizable ? "bad" : "warn"}`}>
+      <div className="enf-head">
+        <b>질권 실행 절차</b>
+        <span className="enf-steps">
+          <i className={d.marginCall || d.status >= 4 ? "on" : ""}>① 보충 요청</i>
+          <i className={e.graceActive || e.immediate || d.status >= 4 ? "on" : ""}>② 유예 {e.graceHoursReal}시간</i>
+          <i className={d.status >= 4 ? "on" : ""}>③ 질권 실행</i>
+          <i className={d.status === 5 ? "on" : ""}>④ 처분 정산</i>
+        </span>
+      </div>
+      {d.status < 3 && e.immediate && (
+        <div className="enf-body">
+          <div>품온 이탈 → 담보인정 0% · <b>부패 위험으로 유예 없이 질권 실행 가능</b></div>
+          <button className="danger" disabled={!!busy} onClick={() => act("seize", () => post("seize"))}>질권 실행 · 화물 토큰 {d.weightKg.toLocaleString()}개 회수</button>
+        </div>
+      )}
+      {d.status < 3 && !e.immediate && e.graceActive && (
+        <div className="enf-body">
+          <div className="enf-clock">
+            <div className="enf-bar"><i style={{ width: `${Math.min(100, (1 - left / total) * 100)}%` }} /></div>
+            {left > 0 ? (
+              <span>보충 기한까지 <b>{left}초</b> <small>(실제 시간 약 {realLeft.toFixed(1)}시간 · 배속)</small> · 기한 안에 {won(d.loanAmount - d.loanLimit, r)} 보충하면 해소</span>
+            ) : (
+              <span><b>유예기간 만료</b> · 보충되지 않아 대출기관이 질권을 실행할 수 있습니다</span>
+            )}
+          </div>
+          {e.seizable || left === 0 ? (
+            <button className="danger" disabled={!!busy} onClick={() => act("seize", () => post("seize"))}>질권 실행 · 화물 토큰 {d.weightKg.toLocaleString()}개 → {d.lenderName}</button>
+          ) : (
+            <button disabled title="체인이 유예기간 전 실행을 거부합니다">질권 실행 (유예 중 · 체인이 거부)</button>
+          )}
+        </div>
+      )}
+      {d.status < 3 && !e.immediate && !e.graceActive && d.marginCall && (
+        <div className="enf-body"><span className="muted">유예 시계 시작 중… (체인이 보충 요청 상태를 확인한 뒤 시작)</span></div>
+      )}
+      {d.status === 4 && (
+        <div className="enf-body">
+          <div>
+            {e.wasImmediate ? "품온 이탈로 즉시" : "유예기간 만료 후"} 질권 실행 · 화물 토큰 <b>{(e.tokensSeized || 0).toLocaleString()}개</b>가 {d.lenderName}로 이전됨 (화주 위임·동결 → 해제 → 이전, 한 거래)
+          </div>
+          <div className="enf-nums">
+            <span>압류 시 채무 <b>{won(e.debtAtSeizure, r)}</b></span>
+            <span>압류 시 담보가치 <b>{won(e.collateralAtSeizure, r)}</b></span>
+            <span className="muted">채무는 처분 정산 전까지 남습니다</span>
+          </div>
+          <button disabled={!!busy} onClick={() => act("settle", () => post("settle", {}))}>처분 정산 · 공판장 {e.wasImmediate ? "할인 매각(50%)" : "매각(85%)"} {won(e.collateralAtSeizure * (e.wasImmediate ? 0.5 : 0.85), r)} 가정</button>
+        </div>
+      )}
+      {d.status === 5 && (
+        <div className="enf-body enf-nums">
+          <span>회수액 <b>{won(e.proceeds, r)}</b></span>
+          <span>잔존 채무 <b className={e.residualDebt > 0 ? "bad-text" : ""}>{won(e.residualDebt, r)}</b></span>
+          {e.surplus > 0 && <span>초과 회수(화주 반환) <b>{won(e.surplus, r)}</b></span>}
+          <span className="muted">압류 토큰 소각 · 화물 종결</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function statusReason(d) {
   if (d.status === 2) {
     if (d.peakTempC != null && d.peakTempC >= d.criticalTempC) return `사유: 한계 ${d.criticalTempC}℃ 도달 (최고 ${d.peakTempC.toFixed(1)}℃)`;
@@ -440,7 +524,7 @@ function DetailView({ d, base, marks, info, wallets, busy, verify, act, onVerify
           </div>
           <h2>{d.product} <span className="code light">{cargoCode(d)}</span></h2>
           <div className="hero-status">
-            <span className="hero-icon">{noData(d) ? "…" : ["✓", "!", "✕", "■"][d.status]}</span>
+            <span className="hero-icon">{noData(d) ? "…" : ["✓", "!", "✕", "■", "⚖", "■"][d.status]}</span>
             {stName(d)}
             <span className="hero-ltv">담보인정비율 {d.ltvBps / 100}%</span>
           </div>
@@ -452,7 +536,7 @@ function DetailView({ d, base, marks, info, wallets, busy, verify, act, onVerify
           )}
           {proof && (
             <div className={`proof ${proof.ok ? "" : "bad"}`} title="서버의 온도 원본과 블록체인 해시를 대조한 결과">
-              {proof.ok ? "✓ 온도 기록 무결성 확인" : "✕ 기록 대조 불일치"} · Solana {Math.max(proof.chainCount, d.readingCount).toLocaleString()}건
+              {proof.ok ? "✓ 온도 기록 무결성 확인" : "✕ 기록 대조 불일치"} · Solana {Math.max(proof.chainCount, d.readingCount).toLocaleString()}건{d.sensorSigned ? " · 센서 서명 온체인 검증(Ed25519)" : ""}
             </div>
           )}
           {stale && <div className="hero-stale">⏸ 측정 중단 · 평가 보류</div>}
@@ -486,17 +570,19 @@ function DetailView({ d, base, marks, info, wallets, busy, verify, act, onVerify
           )}
           <div className="hero-k">{d.pledged ? `대출 잔액 ${won(d.loanAmount, d.krwPerUsd)} · ${d.lenderName}` : noData(d) ? "첫 품온 기록 뒤 평가" : "대출 없음"}</div>
           {!noData(d) && <div className="hero-fx">{usdc(d.loanLimit)} · 1 USDC = {d.krwPerUsd.toLocaleString()}원 환산</div>}
-          {d.pledged && (
+          {d.pledged && d.status < 3 && (
             <div className="usage" title="대출 잔액 ÷ 대출한도">
               <div className="usage-bar"><i style={{ width: `${Math.min(100, d.loanLimit > 0 ? (d.loanAmount / d.loanLimit) * 100 : 100)}%` }} className={d.marginCall ? "over" : ""} /></div>
               <span>{d.loanLimit > 0 ? `한도 사용 ${Math.round((d.loanAmount / d.loanLimit) * 100)}%` : `한도 초과 ${won(d.loanAmount - d.loanLimit, d.krwPerUsd)}`}</span>
             </div>
           )}
+          {d.status === 4 && <div className="hero-k">질권 실행됨 · 실물 처분 대기</div>}
+          {d.status === 5 && <div className="hero-k">처분 정산 완료 · 화물 종결</div>}
           {d.marginCall && (
             <div className="hero-alert">
               <div className="ha-t">추가담보 요구액</div>
               <div className="ha-v">{won(d.loanAmount - d.loanLimit, d.krwPerUsd)}</div>
-              <div className="ha-note">보충 요청 신호 · 즉시 처분 아님</div>
+              <div className="ha-note">{d.status === 2 ? "품온 이탈 · 유예 없이 질권 실행 가능" : "48시간 유예 후 미보충 시 질권 실행"}</div>
               <button className="danger" title="담보를 더 넣는 대신 초과한 만큼 대출을 갚아 해소" disabled={!!busy} onClick={() => act("topup", () => post("repay", { amountMicro: d.loanAmountMicro - d.loanLimitMicro }))}>
                 초과분 상환으로 해소
               </button>
@@ -505,7 +591,7 @@ function DetailView({ d, base, marks, info, wallets, busy, verify, act, onVerify
         </div>
       </div>
 
-      {d.status !== 3 && d.timeScale === 1 && (
+      {d.status < 3 && d.timeScale === 1 && (
         <div className="scenario locked">
           <span className="scenario-label">실시간</span>
           <span>실제 시간 측정 샘플 · 시연은 체험용 화물에서</span>
@@ -513,7 +599,9 @@ function DetailView({ d, base, marks, info, wallets, busy, verify, act, onVerify
           <a className="btn-link" href={`#cert-${a}`}>담보확인서</a>
         </div>
       )}
-      {d.status !== 3 && d.timeScale !== 1 && (
+      <EnforcementPanel d={d} busy={busy} act={act} post={post} />
+
+      {d.status < 3 && d.timeScale !== 1 && (
         <div className="scenario">
           <span className="scenario-label">시연</span>
           {["normal", "door", "failure"].map((m, i) => (
@@ -568,10 +656,10 @@ function DetailView({ d, base, marks, info, wallets, busy, verify, act, onVerify
             <li>남은 수명: 어종별 온도-보관기간 곡선 (FAO·Torry 지방어)</li>
             <li>담보인정 70% 정상 · 50% 주의 (측정 안 되는 손상 대비 안전마진) · 0% 이탈 (처분 회수가치는 별도)</li>
             <li>감정가 입고 시 고정 · 1 USDC = 1,400원 고정 환산</li>
-            <li>이자·만기·처분 절차 미구현 · 실제 적용 시 위판가 연동·감정평가 필요</li>
+            <li>보충 유예 48시간 → 미해소 시 질권 실행(토큰 이전) → 처분 정산(잔존 채무 기록) 온체인 구현 · 이자·만기 미구현 · 실제 적용 시 위판가 연동·감정평가 필요</li>
           </ul>
         </details>
-        {d.status !== 3 && (
+        {d.status < 3 && (
           <div className="controls">
             {!d.pledged ? (
               <>

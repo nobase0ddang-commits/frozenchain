@@ -9,3 +9,4 @@ server/usdc_mint.json
 test-ledger/
 *.log
 .env
+server/sensor.json

@@ -8,7 +8,7 @@ PKG=/tmp/frozenchain_deploy.tgz
 mkdir -p /tmp/fc_stage/frozenchain/{server,target/idl,web}
 rm -rf /tmp/fc_stage/frozenchain/server/* /tmp/fc_stage/frozenchain/web/*
 cp server/index.js server/repair_log.mjs server/package.json server/package-lock.json /tmp/fc_stage/frozenchain/server/
-cp server/lender.json server/lender_b.json server/usdc_mint.json /tmp/fc_stage/frozenchain/server/
+cp server/lender.json server/lender_b.json server/usdc_mint.json server/sensor.json /tmp/fc_stage/frozenchain/server/
 # server/data(온도 원본·거래 내역·화물 목록)는 서버 쪽 것을 유지하므로 보내지 않음
 cp target/idl/cold_rwa.json /tmp/fc_stage/frozenchain/target/idl/
 cp -r web/dist /tmp/fc_stage/frozenchain/web/
@@ -25,7 +25,7 @@ fi
 /opt/node22/bin/node -v
 mkdir -p /root/frozenchain
 tar -xzf /tmp/frozenchain_deploy.tgz -C /root --no-same-owner
-chmod 600 /root/frozenchain/operator.json /root/frozenchain/server/lender*.json /root/frozenchain/server/usdc_mint.json
+chmod 600 /root/frozenchain/operator.json /root/frozenchain/server/lender*.json /root/frozenchain/server/usdc_mint.json /root/frozenchain/server/sensor.json
 cd /root/frozenchain/server && PATH=/opt/node22/bin:$PATH npm ci --omit=dev --no-audit --no-fund 2>&1 | tail -1
 cat > /etc/systemd/system/frozenchain.service <<'UNIT'
 [Unit]

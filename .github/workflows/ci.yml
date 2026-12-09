@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  program-tests:
+    name: Anchor program unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo test (TTT 품질수명 · 담보한도 · 질권 실행 판정 · Ed25519 센서 서명 파서)
+        run: cargo test -p cold_rwa --lib -- --nocapture
+
+  server-check:
+    name: Server / web syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node --check server/index.js && node --check server/test_sensor.mjs && node --check scripts/smoke.mjs && node --check scripts/smoke_seize.mjs

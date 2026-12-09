@@ -396,3 +396,19 @@ details.model-note ul { margin: 6px 0 0; padding-left: 18px; line-height: 1.6; }
 
 /* 증빙 패널: 히어로용 .proof 글자색(밝은 민트)이 흰 바탕 패널에 새던 문제 */
 details.proof { color: var(--text); font-weight: 400; font-size: 15px; margin-top: 14px; }
+
+/* 질권 실행 절차 */
+.enforce { margin: 14px 0; padding: 14px 16px; border-radius: 10px; border: 1px solid #e3e8ef; background: #fff; }
+.enforce.e-warn { border-color: #f0c36d; background: #fffaf0; }
+.enforce.e-bad { border-color: #e5484d; background: #fff5f5; }
+.enforce.e-done { border-color: #c9d2de; background: #f6f8fb; }
+.enf-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 8px; }
+.enf-steps { display: flex; gap: 6px; flex-wrap: wrap; }
+.enf-steps i { font-style: normal; font-size: 12px; padding: 3px 8px; border-radius: 999px; background: #eef1f5; color: #6b7685; }
+.enf-steps i.on { background: #12305a; color: #fff; }
+.enf-body { display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
+.enf-body button { align-self: flex-start; }
+.enf-clock { display: flex; flex-direction: column; gap: 6px; }
+.enf-bar { height: 8px; border-radius: 4px; background: #f3e2bd; overflow: hidden; }
+.enf-bar i { display: block; height: 100%; background: #e5484d; transition: width 1s linear; }
+.enf-nums { display: flex; gap: 18px; flex-wrap: wrap; }

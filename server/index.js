@@ -17,7 +17,7 @@ import http from "node:http";
 import https from "node:https";
 import { fileURLToPath } from "node:url";
 import anchor from "@coral-xyz/anchor";
-import { Connection, Keypair, PublicKey } from "@solana/web3.js";
+import { Connection, Keypair, PublicKey, Ed25519Program, SYSVAR_INSTRUCTIONS_PUBKEY } from "@solana/web3.js";
 import {
   getAssociatedTokenAddressSync,
   createMint,
@@ -96,7 +96,60 @@ provider.sendAndConfirm = async (tx, signers = [], _opts) => {
 const idl = JSON.parse(fs.readFileSync(IDL_PATH, "utf8"));
 const program = new Program(idl, provider);
 
-const STATUS = ["정상", "주의", "이탈", "출고"];
+const STATUS = ["정상", "주의", "이탈", "출고", "압류", "처분 정산"];
+// ───────── 센서 서명 (Ed25519) ─────────
+// 시연용 센서 기기 키. 실제로는 ESP32 보안칩(예: ATECC608) 안에 있고 서버는 갖지 않는다.
+// 서버는 '중계자'로서 수수료만 내고, 체인이 센서 서명을 검증한다.
+const SENSOR_PATH = path.join(__dirname, "sensor.json");
+if (!fs.existsSync(SENSOR_PATH)) fs.writeFileSync(SENSOR_PATH, JSON.stringify([...Keypair.generate().secretKey]));
+const sensorKp = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(fs.readFileSync(SENSOR_PATH, "utf8"))));
+const SENSOR_DOMAIN = Buffer.from("FROZENCHAIN/reading/v1");
+const sensorPda = (cargo) => PublicKey.findProgramAddressSync([Buffer.from("sensor"), new PublicKey(cargo).toBuffer()], program.programId)[0];
+function sensorMessage(cargo, tempX10, ts, dataHash) {
+  const t = Buffer.alloc(2);
+  t.writeInt16LE(tempX10);
+  const s = Buffer.alloc(8);
+  s.writeBigInt64LE(BigInt(ts));
+  return Buffer.concat([SENSOR_DOMAIN, new PublicKey(cargo).toBuffer(), t, s, dataHash]);
+}
+async function registerSensor(cargo) {
+  return withRetry(() => program.methods
+    .registerSensor(sensorKp.publicKey)
+    .accountsPartial({ owner: operator.publicKey, cargo: new PublicKey(cargo), sensorBinding: sensorPda(cargo) })
+    .rpc());
+}
+// 질권 실행 (programs/cold_rwa: GRACE_SECS, Enforcement PDA)
+const GRACE_SECS = 48 * 3600;
+const enfPda = (cargo) => PublicKey.findProgramAddressSync([Buffer.from("enforcement"), new PublicKey(cargo).toBuffer()], program.programId)[0];
+const num = (x) => Number(x.toString());
+// 체인의 can_seize 와 같은 판정 (화면 표시용 — 최종 판정은 체인이 한다)
+function enforcementJson(c, e) {
+  const now = Math.floor(Date.now() / 1000);
+  const scale = Math.max(1, c.timeScale);
+  const active = !!e?.active && e.loanAtStart != null && num(e.loanAtStart) === c.loanAmountMicro;
+  const since = e ? num(e.graceSince) : 0;
+  const deadline = active ? since + Math.ceil(GRACE_SECS / scale) : null;
+  const seizable = c.pledged && c.marginCall && c.status < 3 && (c.status === 2 || (active && now >= deadline));
+  if (!e && !c.marginCall) return null;
+  return {
+    graceActive: active,
+    graceSince: active ? since : null,
+    graceDeadline: deadline,
+    graceSecsLeft: active ? Math.max(0, deadline - now) : null,
+    graceHoursReal: GRACE_SECS / 3600,
+    seizable,
+    immediate: c.status === 2,
+    seizedTs: e && num(e.seizedTs) ? num(e.seizedTs) : null,
+    debtAtSeizure: e ? fromMicro(e.debtAtSeizure) : null,
+    collateralAtSeizure: e ? fromMicro(e.collateralAtSeizure) : null,
+    tokensSeized: e ? num(e.tokensSeized) : null,
+    wasImmediate: !!e?.immediate,
+    proceeds: e && num(e.settledTs) ? fromMicro(e.proceeds) : null,
+    residualDebt: e && num(e.settledTs) ? fromMicro(e.residualDebt) : null,
+    surplus: e && num(e.settledTs) ? fromMicro(e.surplus) : null,
+    settledTs: e && num(e.settledTs) ? num(e.settledTs) : null,
+  };
+}
 
 // 데모용 대출기관 지갑 2개 (서로 다른 금융사). 서명 수수료는 운영자가 내므로 SOL 불필요
 //   A: server/lender.json      → "A저축은행"
@@ -264,6 +317,8 @@ function cargoJson(pubkey, a) {
     address: pubkey.toBase58(),
     owner: a.owner.toBase58(),
     oracle: a.oracle.toBase58(),
+    sensorSigned: a.oracle.equals(sensorPda(pubkey)),
+    sensor: a.oracle.equals(sensorPda(pubkey)) ? sensorKp.publicKey.toBase58() : null,
     mint: a.mint.toBase58(),
     cargoId: a.cargoId.toString(),
     product: a.product,
@@ -320,9 +375,38 @@ const clearCache = () => cache.clear();
 async function fetchCargo(address) {
   return cached(`one:${address}`, async () => {
     const pk = new PublicKey(address);
-    const a = await program.account.cargo.fetch(pk);
-    return cargoJson(pk, a);
+    const [a, e] = await Promise.all([
+      program.account.cargo.fetch(pk),
+      program.account.enforcement.fetchNullable(enfPda(pk)).catch(() => null),
+    ]);
+    const c = cargoJson(pk, a);
+    c.enforcement = enforcementJson(c, e);
+    c.enforcementPda = enfPda(pk).toBase58();
+    return c;
   });
+}
+
+// 담보 보충 요청이 켜진 질권 화물은 유예 시계를 자동으로 시작 (체인 조건이 참일 때만 성공)
+const graceStarted = new Set();
+async function autoGrace(cargo) {
+  try {
+    const a = await program.account.cargo.fetch(new PublicKey(cargo));
+    if (!a.marginCall || a.lender.equals(PublicKey.default) || a.status >= 3) return;
+    const key = `${cargo}:${a.loanAmount.toString()}`;
+    if (graceStarted.has(key)) return;
+    graceStarted.add(key);
+    const sig = await startGrace(cargo);
+    addEvent(cargo, "grace", `담보 보충 유예 시작 · ${GRACE_SECS / 3600}시간 안에 보충하지 않으면 질권 실행 가능`, sig);
+    clearCache();
+  } catch (e) {
+    console.error(`[grace] ${cargo.slice(0, 6)}`, e.message);
+  }
+}
+function startGrace(cargo) {
+  return withRetry(() => program.methods
+    .startGrace()
+    .accountsPartial({ payer: operator.publicKey, cargo: new PublicKey(cargo), enforcement: enfPda(cargo) })
+    .rpc());
 }
 
 // ───────── 온도 기록 (화물마다 순서대로) ─────────
@@ -372,10 +456,23 @@ async function recordReading(cargo, tempC, sensorId = "sim") {
     let sig;
     for (let i = 0; ; i++) {
       try {
-        sig = await program.methods
-          .recordTemperature(tempX10, new BN(ts), [...dataHash])
-          .accountsPartial({ oracle: operator.publicKey, cargo: new PublicKey(cargo) })
-          .rpc();
+        if (onchain.oracle.equals(sensorPda(cargo))) {
+          // 센서 서명 경로: 센서가 (화물·온도·시각·원본해시)에 서명 → 체인이 Ed25519 검증
+          const edIx = Ed25519Program.createInstructionWithPrivateKey({
+            privateKey: sensorKp.secretKey,
+            message: sensorMessage(cargo, tempX10, ts, dataHash),
+          });
+          sig = await program.methods
+            .recordTemperatureSigned(tempX10, new BN(ts), [...dataHash])
+            .accountsPartial({ relayer: operator.publicKey, cargo: new PublicKey(cargo), sensorBinding: sensorPda(cargo), instructions: SYSVAR_INSTRUCTIONS_PUBKEY })
+            .preInstructions([edIx])
+            .rpc();
+        } else {
+          sig = await program.methods
+            .recordTemperature(tempX10, new BN(ts), [...dataHash])
+            .accountsPartial({ oracle: operator.publicKey, cargo: new PublicKey(cargo) })
+            .rpc();
+        }
         break;
       } catch (e) {
         const now = await withRetry(() => program.account.cargo.fetch(new PublicKey(cargo)), 6).catch(() => null);
@@ -398,6 +495,7 @@ async function recordReading(cargo, tempC, sensorId = "sim") {
     appendLog(cargo, row);
     fs.rmSync(pendingOf(cargo), { force: true });
     clearCache();
+    setImmediate(() => autoGrace(cargo));
     return row;
   });
 }
@@ -573,6 +671,10 @@ app.post("/api/cargos", async (req, res, next) => {
     registry.add(cargo.toBase58());
     saveRegistry();
     addEvent(cargo.toBase58(), "register", `입고 등록 · 화물 토큰 ${Number(b.weightKg || 1000).toLocaleString()}개 발행 (1kg = 1개)`, sig);
+    if (b.sensor !== false) {
+      const ssig = await registerSensor(cargo);
+      addEvent(cargo.toBase58(), "sensor", `센서 등록 · 서명 키 ${sensorKp.publicKey.toBase58().slice(0, 6)}… — 이후 센서 서명이 있는 측정만 체인이 인정`, ssig);
+    }
     res.json({ address: cargo.toBase58(), mint: mint.toBase58(), sig });
   } catch (e) {
     next(e);
@@ -607,11 +709,15 @@ async function makeDemoCargo() {
       return j;
     };
     const olds = (await loadRegistered())
-      .filter((x) => x.account.status !== 3 && x.account.product === DEMO_NAME)
+      .filter((x) => x.account.status !== 3 && x.account.status !== 5 && x.account.product === DEMO_NAME)
       .sort((a, b) => Number(a.account.createdTs.toString()) - Number(b.account.createdTs.toString()));
     for (const x of olds.slice(0, Math.max(0, olds.length - 2))) {
       const addr = x.publicKey.toBase58();
       sims.delete(addr);
+      if (x.account.status === 4) {
+        await call(`/api/cargos/${addr}/settle`, {}); // 압류 화물: 처분 정산으로 종결
+        continue;
+      }
       if (!x.account.lender.equals(PublicKey.default)) await call(`/api/cargos/${addr}/repay`);
       await call(`/api/cargos/${addr}/release`);
     }
@@ -706,6 +812,7 @@ app.post("/api/cargos/:addr/pledge", async (req, res, next) => {
         loanMint: a.loanMint,
         lenderSettle: getAssociatedTokenAddressSync(a.loanMint, lender.publicKey),
         ownerSettle: getAssociatedTokenAddressSync(a.loanMint, operator.publicKey),
+        enforcement: enfPda(cargo),
       })
       .signers([lender])
       .rpc());
@@ -748,7 +855,7 @@ function addEvent(cargo, kind, text, sig) {
 }
 function eventLogger(req, res, next) {
   // 성공한 쓰기 요청을 거래 내역에 남김
-  const m = req.path.match(/^\/api\/cargos\/([^/]+)\/(pledge|repay|release)$/);
+  const m = req.path.match(/^\/api\/cargos\/([^/]+)\/(pledge|repay|release|grace|seize|settle)$/);
   if (req.method !== "POST" || !m) return next();
   const json = res.json.bind(res);
   res.json = (body) => {
@@ -761,13 +868,91 @@ function eventLogger(req, res, next) {
             ? b.amount || b.amountMicro
               ? `화주 → 대출기관 일부 상환 (담보 보충)`
               : `화주 → 대출기관 전액 상환 · 동결 해제`
-            : `출고 · 화물 토큰 소각`;
+            : m[2] === "grace"
+              ? `담보 보충 유예 시작 (${GRACE_SECS / 3600}시간)`
+              : m[2] === "seize"
+                ? body.immediate
+                  ? `품온 이탈(담보 불인정) → 즉시 질권 실행 · 화물 토큰 ${body.tokens}개 → 대출기관`
+                  : `유예기간 만료 → 질권 실행 · 화물 토큰 ${body.tokens}개 → 대출기관`
+                : m[2] === "settle"
+                  ? `처분 정산 · 회수 ${body.proceeds} USDC · 잔존 채무 ${body.residual} USDC`
+                  : `출고 · 화물 토큰 소각`;
       addEvent(m[1], m[2], text, body.sig);
     }
     return json(body);
   };
   next();
 }
+
+// ───────── 부실·처분 (질권 실행) ─────────
+function lenderIdOf(pk) {
+  for (const id of Object.keys(LENDERS)) if (ensureLender(id).publicKey.equals(pk)) return id;
+  return null;
+}
+// 유예 시계 시작 (누구나 — 체인이 margin_call 이 참일 때만 허용)
+app.post("/api/cargos/:addr/grace", async (req, res, next) => {
+  try {
+    res.json({ sig: await startGrace(req.params.addr) });
+  } catch (e) {
+    next(e);
+  }
+});
+// 질권 실행 (대출기관 서명): 유예 만료 또는 품온 이탈
+app.post("/api/cargos/:addr/seize", async (req, res, next) => {
+  try {
+    const cargo = new PublicKey(req.params.addr);
+    const a = await program.account.cargo.fetch(cargo);
+    const lid = lenderIdOf(a.lender);
+    if (!lid) return res.status(400).json({ error: "이 데모가 키를 가진 대출기관의 질권이 아닙니다" });
+    const lender = ensureLender(lid);
+    const sig = await withRetry(() => program.methods
+      .seizeCollateral()
+      .accountsPartial({
+        payer: operator.publicKey,
+        lender: lender.publicKey,
+        cargo,
+        mint: a.mint,
+        ownerTokenAccount: getAssociatedTokenAddressSync(a.mint, a.owner),
+        lenderTokenAccount: getAssociatedTokenAddressSync(a.mint, lender.publicKey),
+        enforcement: enfPda(cargo),
+      })
+      .signers([lender])
+      .rpc());
+    sims.delete(req.params.addr);
+    clearCache();
+    const e = await program.account.enforcement.fetch(enfPda(cargo));
+    res.json({ sig, tokens: num(e.tokensSeized), immediate: e.immediate, debt: fromMicro(e.debtAtSeizure) });
+  } catch (e) {
+    next(e);
+  }
+});
+// 처분 정산 (대출기관 서명): { proceeds(USDC) } 생략하면 압류 시 담보가치로 매각했다고 본다 (데모)
+app.post("/api/cargos/:addr/settle", async (req, res, next) => {
+  try {
+    const cargo = new PublicKey(req.params.addr);
+    const a = await program.account.cargo.fetch(cargo);
+    const e0 = await program.account.enforcement.fetch(enfPda(cargo));
+    const lender = ensureLender(lenderIdOf(a.lender) || "A");
+    // 데모 기본 회수액: 압류 시 담보가치의 85% (품온 이탈 화물은 할인 매각 50%)
+    const micro = req.body?.proceeds != null ? toMicro(req.body.proceeds) : Math.floor(num(e0.collateralAtSeizure) * (e0.immediate ? 0.5 : 0.85));
+    const sig = await withRetry(() => program.methods
+      .settleDisposal(new BN(micro))
+      .accountsPartial({
+        lender: lender.publicKey,
+        cargo,
+        mint: a.mint,
+        lenderTokenAccount: getAssociatedTokenAddressSync(a.mint, lender.publicKey),
+        enforcement: enfPda(cargo),
+      })
+      .signers([lender])
+      .rpc());
+    clearCache();
+    const e = await program.account.enforcement.fetch(enfPda(cargo));
+    res.json({ sig, proceeds: fromMicro(e.proceeds), residual: fromMicro(e.residualDebt), surplus: fromMicro(e.surplus) });
+  } catch (e) {
+    next(e);
+  }
+});
 
 // 지갑 잔고 (테스트 USDC)
 app.get("/api/wallets", async (_req, res, next) => {
@@ -840,7 +1025,7 @@ if (registry.size === 0) {
 // 시작 때: 끊긴 선기록 정리 + 원본·체인 건수 대조 (출고 전 화물만)
 try {
   for (const x of await loadRegistered()) {
-    if (x.account.status === 3) continue;
+    if (x.account.status >= 3) continue;
     const addr = x.publicKey.toBase58();
     reconcilePending(addr, x.account);
     const nLocal = readLog(addr).length;
@@ -856,7 +1041,7 @@ if (process.env.AUTO_SAMPLE_SIM !== "0") {
     for (const x of await loadRegistered()) {
       // 실제 시간 샘플 + 기록이 이미 쌓인 담보 화물(시연용 이탈 샘플 등)은 계속 측정 → "측정 중단" 오표시 방지
       const a = x.account;
-      if (a.status !== 3 && (a.timeScale === 1 || (a.readingCount > 0 && !a.lender.equals(PublicKey.default))))
+      if (a.status < 3 && (a.timeScale === 1 || (a.readingCount > 0 && !a.lender.equals(PublicKey.default))))
         sims.set(x.publicKey.toBase58(), { mode: "normal", temp: -20, every: a.timeScale === 1 ? 1 : 4 });
     }
     console.log(`샘플 시뮬레이터 ${sims.size}개 재시작`);
