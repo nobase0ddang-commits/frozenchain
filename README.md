@@ -2,19 +2,31 @@
 
 [![CI](https://github.com/nobase0ddang-commits/frozenchain/actions/workflows/ci.yml/badge.svg)](https://github.com/nobase0ddang-commits/frozenchain/actions/workflows/ci.yml)
 
+## 📌 제출 최종본
+
+> 아래 파일이 전부 최종본입니다. v3·v4·날짜가 붙은 옛 파일은 없습니다.
+
+| 항목 | 파일·링크 |
+|---|---|
+| 📑 프로젝트 소개서 (피치덱 PDF, 유일한 최종 PDF) | [`docs/FrozenChain_pitch_deck.pdf`](docs/FrozenChain_pitch_deck.pdf) |
+| 🎤 3분 피칭 대본 (발표: 박선규) | [`docs/pitch_script_ko.md`](docs/pitch_script_ko.md) |
+| 🎬 3분 피칭 영상 (AI 음성) | [FrozenChain_pitch_3min.mp4](https://github.com/nobase0ddang-commits/frozenchain/releases/download/submission-20261209/FrozenChain_pitch_3min.mp4) |
+| 🎙 녹음용 영상 | [자막가이드 영상](https://github.com/nobase0ddang-commits/frozenchain/releases/download/submission-20261209/FrozenChain_pitch_subtitle_guide.mp4) · [무음 영상](https://github.com/nobase0ddang-commits/frozenchain/releases/download/submission-20261209/FrozenChain_pitch_silent.mp4) |
+| 🖥 데모 영상 | [FrozenChain_demo.mp4](https://github.com/nobase0ddang-commits/frozenchain/releases/download/submission-20261209/FrozenChain_demo.mp4) |
+| 🔴 라이브 데모 | **http://64.176.230.17:8787** (Solana devnet, 누구나 직접 조작 가능) |
+| 📚 학습자료 · 금융 Q&A | [`docs/study_guide_ko.md`](docs/study_guide_ko.md) · [`docs/financial_QA_ko.md`](docs/financial_QA_ko.md) |
+
+---
+
 **냉동 수산물을 '믿을 수 있는 담보'로 — 품질 연동 담보대출 RWA on Solana**
 
 부산 블록체인 해커톤 2026 · TRACK 01 **Busan RWA**
 
 | | |
 |---|---|
-| 🔴 **라이브 데모** | **http://64.176.230.17:8787** (Solana devnet, 누구나 직접 조작 가능) |
 | 📜 프로그램 (devnet) | [`GYxERZ4CuAsnPLNXuZovmf6iPaCj6cgctB3tnFpEwHcC`](https://explorer.solana.com/address/GYxERZ4CuAsnPLNXuZovmf6iPaCj6cgctB3tnFpEwHcC?cluster=devnet) |
 | 💵 정산 토큰 (devnet 테스트 USDC) | [`AWjtQzbi7mgqrgVsfETUXHyjYKJfo5vSso9piampQXxP`](https://explorer.solana.com/address/AWjtQzbi7mgqrgVsfETUXHyjYKJfo5vSso9piampQXxP?cluster=devnet) |
 | ✅ 검증 | 단위 테스트 12개(CI) · 정상 시나리오 27단계 · **부실·처분 31단계** · **센서 서명 위조 시험 9단계** — 로컬 검증기 + devnet 통과 |
-| 📑 피치덱 | [`docs/FrozenChain_pitch_deck.pdf`](docs/FrozenChain_pitch_deck.pdf) |
-| 🎬 영상 | [데모 영상 · 피칭 영상 (릴리스 첨부)](https://github.com/nobase0ddang-commits/frozenchain/releases/tag/submission-20261209) |
-| 📚 문서 | [팀 학습자료](docs/study_guide_ko.md) · [피치 녹음 대본](docs/pitch_script_ko.md) · [금융 심사 Q&A](docs/financial_QA_ko.md) |
 
 ---
 
